@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.requery.android.database.sqlite.SQLiteDatabase
+import io.requery.android.database.sqlite.SQLiteDatabaseConfiguration
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
@@ -12,6 +14,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
+import me.rerere.rikkahub.data.db.SQLiteConfiguration
+import me.rerere.rikkahub.data.db.entity.ConversationBranchEntity
+import me.rerere.rikkahub.data.db.entity.ConversationEntity
+import me.rerere.rikkahub.data.db.entity.ConversationPathEntity
+import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -96,6 +103,78 @@ class BackupManagerTest {
         }
         manager.stageRestore(archive, includeDatabase = true, includeFiles = false)
         assertEquals("live", probe(liveDatabase))
+    }
+
+    @Test fun fork35BackupRestoresInactiveBranchRequestChunksAndAttachment() = runBlocking {
+        val conversation = "backup-fixture"
+        liveDatabase.conversationDao().insert(ConversationEntity(
+            id = conversation, assistantId = "fixture", title = "Branch backup", nodes = "[]",
+            createAt = 1, updateAt = 1, chatSuggestions = "[]", isPinned = false,
+        ))
+        val branches = listOf(
+            ConversationBranchEntity("current", conversation, "tip", true),
+            ConversationBranchEntity("archived", conversation, "hidden", false),
+        )
+        val paths = listOf(
+            ConversationPathEntity("tip", conversation, null, "node", "message", "Current", "USER"),
+            ConversationPathEntity("hidden", conversation, "tip", "old-node", "old-message", "Archived", "ASSISTANT"),
+        )
+        liveDatabase.conversationBranchDao().insertLinks(paths)
+        liveDatabase.conversationBranchDao().insertBranches(branches)
+        val live = liveDatabase.openHelper.writableDatabase
+        live.execSQL(
+            "INSERT INTO context_request (id, conversation_id, run_id, response_message_id, protocol, endpoint, model, created_at, " +
+                "selection, sources, exclusions, raw_edited, redacted_paths, body_sha256, transport_status, generation_status, attempts) " +
+                "VALUES ('fixture-request', 'backup-fixture', 'fixture-run', 'old-message', 'openai_responses', 'http://127.0.0.1', 'fixture', " +
+                "1000, '{}', '[]', '[]', 0, '[]', 'fixture', 'sent', 'completed', 1)"
+        )
+        live.execSQL("INSERT INTO context_request_body VALUES ('fixture-request', 0, 'request chunk')")
+        live.execSQL("INSERT INTO context_response_body VALUES ('fixture-run', 'backup-fixture', 0, 'reply chunk', '[]')")
+        val attachment = File(context.filesDir, FileFolders.UPLOAD + "/branch-file.txt")
+        attachment.parentFile!!.mkdirs()
+        attachment.writeText("synthetic attachment")
+        val archive = manager.createBackup(includeDatabase = true, includeFiles = true)
+        manager.stageRestore(archive, includeDatabase = true, includeFiles = true)
+        assertTrue(attachment.delete())
+        assertTrue(File(context.noBackupFilesDir, "backup-restore/pending/settings.json").delete())
+        liveDatabase.close()
+        assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
+        liveDatabase = AppDatabaseFactory.create(context)
+        assertEquals(35, liveDatabase.openHelper.readableDatabase.version)
+        assertEquals(branches, liveDatabase.conversationBranchDao().branches(conversation))
+        assertEquals(paths, liveDatabase.conversationBranchDao().path("hidden"))
+        assertEquals(listOf("request chunk"), liveDatabase.contextRequestDao().bodyChunks("fixture-request"))
+        assertEquals(listOf("reply chunk"), liveDatabase.contextRequestDao().responseChunks("fixture-run"))
+        assertEquals("synthetic attachment", attachment.readText())
+    }
+
+    @Test fun safeModeExportsAReadableSnapshotWhenRoomCannotOpen() = runBlocking {
+        val databasePath = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME)
+        liveDatabase.openHelper.writableDatabase.version = 36
+        liveDatabase.close()
+        liveDatabase = AppDatabaseFactory.create(context)
+        assertTrue(runCatching { liveDatabase.openHelper.readableDatabase }.isFailure)
+        manager = BackupManager(context, liveDatabase, GlobalContext.get().get<SettingsStore>(), JsonInstant)
+        val archive = manager.createBackup(includeDatabase = true, includeFiles = false)
+        val snapshot = File(directory, "safe-mode-snapshot.sqlite")
+        ZipFile(archive).use { zip ->
+            zip.getInputStream(zip.getEntry(DatabaseBackup.ARCHIVE_DATABASE)).use { source ->
+                snapshot.outputStream().use { output -> source.copyTo(output) }
+            }
+        }
+        for (file in listOf(snapshot, databasePath)) {
+            val config = SQLiteConfiguration.configure(context,
+                SQLiteDatabaseConfiguration(file.absolutePath, SQLiteDatabase.OPEN_READONLY))
+            SQLiteDatabase.openDatabase(config, null) { error("Synthetic database is corrupt") }.use { database ->
+                assertEquals(36, database.version)
+                database.query("SELECT text FROM backup_probe").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("live", it.getString(0))
+                }
+            }
+        }
+        assertTrue(runCatching { manager.stageRestore(archive, includeDatabase = true, includeFiles = false) }.isFailure)
+        assertFalse(File(context.noBackupFilesDir, "backup-restore/pending").exists())
     }
 
     @Test fun launchCountStaysInSettingsJsonThroughBackupAndStaging() = runBlocking {

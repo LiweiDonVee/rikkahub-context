@@ -19,6 +19,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -49,6 +50,7 @@ import me.rerere.rikkahub.data.ai.LoopbackProvider
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
+import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -740,6 +742,32 @@ class ContextWorkbenchUiTest {
         assertEquals("completed", completed.generationStatus)
         assertEquals(200, completed.responseCode)
         return Json.parseToJsonElement(body).jsonObject
+    }
+
+    @Test fun upstreamComposerDraftsAreIsolatedAndRestoredAfterReopen() = runBlocking {
+        val assistant = settings.awaitLoaded().assistantId
+        val a = extraConversation("Draft source fixture", assistant, listOf(UIMessage.user("History A")))
+        val b = extraConversation("Draft sibling fixture", assistant, listOf(UIMessage.user("History B")))
+        val drafts = GlobalContext.get().get<ChatDraftStore>()
+        val repository = GlobalContext.get().get<ConversationRepository>()
+        suspend fun typeAndPersist(conversation: Conversation, text: String) {
+            reopenReplayTarget(conversation, conversation.currentMessages.single().toText())
+            waitFor { findText(text) == null }
+            setText("", text)
+            withTimeout(10_000) {
+                while (drafts.load(conversation.id)?.text != text) delay(50)
+            }
+        }
+        typeAndPersist(a, "First isolated draft")
+        typeAndPersist(b, "Second isolated draft")
+        reopenReplayTarget(a, "First isolated draft")
+        assertNull(findText("Second isolated draft"))
+        reopenReplayTarget(b, "Second isolated draft")
+        assertNull(findText("First isolated draft"))
+        for (conversation in listOf(a, b)) {
+            assertEquals(conversation.currentMessages, repository.getConversationById(conversation.id)!!.currentMessages)
+            assertTrue(service.contextRequestStore.observe(conversation.id).first().isEmpty())
+        }
     }
 
     @Test fun reopenedTargetStreamsCopiedToolBatchAndCompletesOnce() = runBlocking {

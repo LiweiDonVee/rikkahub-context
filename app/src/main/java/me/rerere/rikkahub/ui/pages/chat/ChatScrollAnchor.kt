@@ -17,9 +17,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
-import kotlin.uuid.Uuid
 import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.data.model.MessageNode
+import kotlin.uuid.Uuid
 
 /**
  * 发送消息后把这条用户消息滚到列表顶部，回复在它下面往下长，列表不跟着滚。

@@ -34,12 +34,30 @@ class GoogleThinkingConfigTest {
         }
 
         assertNull(thinkingConfig("gemini-4-neon", ReasoningLevel.AUTO)["thinkingLevel"])
-        assertEquals("minimal", thinkingConfig("gemini-3-flash-preview", ReasoningLevel.OFF)["thinkingLevel"]?.jsonPrimitive?.content)
-        assertEquals("low", thinkingConfig("gemini-4-neon", ReasoningLevel.LOW)["thinkingLevel"]?.jsonPrimitive?.content)
-        assertEquals("medium", thinkingConfig("gemini-4-neon", ReasoningLevel.MEDIUM)["thinkingLevel"]?.jsonPrimitive?.content)
-        assertEquals("high", thinkingConfig("gemini-4-neon", ReasoningLevel.HIGH)["thinkingLevel"]?.jsonPrimitive?.content)
-        assertEquals("xhigh", thinkingConfig("gemini-4-neon", ReasoningLevel.XHIGH)["thinkingLevel"]?.jsonPrimitive?.content)
-        assertEquals("xhigh", thinkingConfig("gemini-4-neon", ReasoningLevel.MAX)["thinkingLevel"]?.jsonPrimitive?.content)
+        assertEquals(
+            "minimal",
+            thinkingConfig("gemini-3-flash-preview", ReasoningLevel.OFF)["thinkingLevel"]?.jsonPrimitive?.content
+        )
+        assertEquals(
+            "low",
+            thinkingConfig("gemini-4-neon", ReasoningLevel.LOW)["thinkingLevel"]?.jsonPrimitive?.content
+        )
+        assertEquals(
+            "medium",
+            thinkingConfig("gemini-4-neon", ReasoningLevel.MEDIUM)["thinkingLevel"]?.jsonPrimitive?.content
+        )
+        assertEquals(
+            "high",
+            thinkingConfig("gemini-4-neon", ReasoningLevel.HIGH)["thinkingLevel"]?.jsonPrimitive?.content
+        )
+        assertEquals(
+            "xhigh",
+            thinkingConfig("gemini-4-neon", ReasoningLevel.XHIGH)["thinkingLevel"]?.jsonPrimitive?.content
+        )
+        assertEquals(
+            "xhigh",
+            thinkingConfig("gemini-4-neon", ReasoningLevel.MAX)["thinkingLevel"]?.jsonPrimitive?.content
+        )
         assertTrue(thinkingConfig("gemini-4-neon", ReasoningLevel.MAX)["includeThoughts"]!!.jsonPrimitive.boolean)
     }
 
@@ -64,7 +82,10 @@ class GoogleThinkingConfigTest {
         assertNull(proOff["thinkingBudget"])
         assertTrue(proOff["includeThoughts"]!!.jsonPrimitive.boolean)
 
-        assertEquals(16_000, thinkingConfig("gemini-2.5-pro", ReasoningLevel.XHIGH)["thinkingBudget"]?.jsonPrimitive?.int)
+        assertEquals(
+            16_000,
+            thinkingConfig("gemini-2.5-pro", ReasoningLevel.XHIGH)["thinkingBudget"]?.jsonPrimitive?.int
+        )
         assertEquals(32_000, thinkingConfig("gemini-2.5-pro", ReasoningLevel.MAX)["thinkingBudget"]?.jsonPrimitive?.int)
     }
 

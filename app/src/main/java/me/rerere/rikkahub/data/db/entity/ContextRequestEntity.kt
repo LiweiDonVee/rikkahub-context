@@ -38,6 +38,20 @@ data class ContextRequestEntity(
     @ColumnInfo(name = "failure_type") val failureType: String? = null,
 )
 
+internal data class ContextRequestSummary(
+    val id: String,
+    @ColumnInfo(name = "run_id") val runId: String,
+    @ColumnInfo(name = "response_message_id") val responseMessageId: String,
+    val protocol: String,
+    val model: String,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "transport_status") val transportStatus: String,
+    @ColumnInfo(name = "generation_status") val generationStatus: String,
+    val attempts: Int,
+    @ColumnInfo(name = "response_code") val responseCode: Int?,
+    @ColumnInfo(name = "failure_type") val failureType: String?,
+)
+
 /** Chunked JSON avoids Android's CursorWindow size limit for large contexts/tool results. */
 @Entity(
     tableName = "context_request_body",

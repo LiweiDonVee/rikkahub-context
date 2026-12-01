@@ -67,6 +67,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
@@ -112,6 +113,7 @@ fun ChatMessage(
     assistant: Assistant? = null,
     lastMessage: Boolean = false,
     onFork: () -> Unit,
+    onForkConversation: (() -> Unit)? = null,
     onRegenerate: () -> Unit,
     onEdit: () -> Unit,
     onShare: () -> Unit,
@@ -122,7 +124,8 @@ fun ChatMessage(
     onTranslate: ((UIMessage, Locale) -> Unit)? = null,
     onClearTranslation: (UIMessage) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
-    onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onToolAnswer: ((toolCallId: String, answer: ToolApprovalState.Answered) -> Unit)? = null,
+    onReanswerAskUser: ((UIMessagePart.Tool) -> Unit)? = null,
     onContext: (() -> Unit)? = null,
     onInsertContext: ((Boolean) -> Unit)? = null,
 ) {
@@ -202,6 +205,7 @@ fun ChatMessage(
                 model = model,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
+                onReanswerAskUser = onReanswerAskUser,
                 onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
             )
 
@@ -263,6 +267,7 @@ fun ChatMessage(
             onDelete = onDelete,
             onShare = onShare,
             onFork = onFork,
+            onForkConversation = onForkConversation,
             model = model,
             onSelectAndCopy = {
                 showSelectCopySheet = true
@@ -313,7 +318,8 @@ private fun MessagePartsBlock(
     annotations: List<UIMessageAnnotation>,
     loading: Boolean,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
-    onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onToolAnswer: ((toolCallId: String, answer: ToolApprovalState.Answered) -> Unit)? = null,
+    onReanswerAskUser: ((UIMessagePart.Tool) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -388,13 +394,14 @@ private fun MessagePartsBlock(
                             }
 
                             is ThinkingStep.ToolStep -> {
-                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }) {
+                                key(step.tool.toolCallId.ifBlank { step.hashCode().toString() }, step.tool.toolBatchId) {
                                     ChatMessageToolStep(
                                         tool = step.tool,
                                         loading = loading && !step.tool.isExecuted,
                                         assistant = assistant,
                                         onToolApproval = onToolApproval,
                                         onToolAnswer = onToolAnswer,
+                                        onReanswerAskUser = onReanswerAskUser?.let { callback -> { callback(step.tool) } },
                                     )
                                 }
                             }

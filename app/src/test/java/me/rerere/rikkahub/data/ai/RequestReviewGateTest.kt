@@ -47,6 +47,8 @@ class RequestReviewGateTest {
 
     @Test fun `OCR needs its own confirmation before the final chat preview`() = runTest {
         val gate = RequestReviewGate()
+        var committed = 0
+        gate.onMainApproved = { committed++ }
         val ocr = """{"model":"ocr","messages":[{"content":"image"}]}"""
         val chat = """{"model":"chat","messages":[{"content":"recognized text"}]}"""
         val preparing = async {
@@ -59,7 +61,10 @@ class RequestReviewGateTest {
         runCurrent()
         assertFalse(preparing.isCompleted)
         assertEquals(chat, gate.preview.value?.body)
+        assertEquals(0, committed)
         gate.confirm(chat)
         assertEquals(ocr to chat, preparing.await())
+        assertEquals(chat, gate.review("test", "https://example.test", chat))
+        assertEquals(1, committed)
     }
 }

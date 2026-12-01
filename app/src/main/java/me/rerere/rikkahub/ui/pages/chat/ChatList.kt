@@ -57,6 +57,7 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -68,6 +69,8 @@ import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.ui.components.message.ChatMessage
 import me.rerere.rikkahub.data.model.ContextInsertionPosition
 import me.rerere.rikkahub.ui.components.context.ContextInsertionSheet
+import me.rerere.rikkahub.ui.components.context.AskUserHistoryAnchor
+import me.rerere.rikkahub.ui.components.context.AskUserReanswerSheet
 import me.rerere.rikkahub.ui.components.context.ContextWorkbench
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
 import me.rerere.rikkahub.ui.hooks.ImeLazyListAutoScroller
@@ -100,6 +103,7 @@ fun ChatList(
     onRegenerate: (UIMessage) -> Unit = {},
     onEdit: (UIMessage) -> Unit = {},
     onForkMessage: (UIMessage) -> Unit = {},
+    onForkConversation: ((UIMessage) -> Unit)? = null,
     onDelete: (UIMessage) -> Unit = {},
     onUpdateMessage: (MessageNode) -> Unit = {},
     onClickSuggestion: (String) -> Unit = {},
@@ -108,7 +112,7 @@ fun ChatList(
     onShowBranchTree: () -> Unit = {},
     onJumpToMessage: (Int) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
-    onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onToolAnswer: ((toolCallId: String, answer: ToolApprovalState.Answered) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
 ) {
@@ -161,6 +165,7 @@ fun ChatList(
                 onRegenerate = onRegenerate,
                 onEdit = onEdit,
                 onForkMessage = onForkMessage,
+                onForkConversation = onForkConversation,
                 onDelete = onDelete,
                 onUpdateMessage = onUpdateMessage,
                 onClickSuggestion = onClickSuggestion,
@@ -234,13 +239,14 @@ private fun ChatListNormal(
     onRegenerate: (UIMessage) -> Unit,
     onEdit: (UIMessage) -> Unit,
     onForkMessage: (UIMessage) -> Unit,
+    onForkConversation: ((UIMessage) -> Unit)?,
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
     onClickSuggestion: (String) -> Unit,
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)?,
     onClearTranslation: (UIMessage) -> Unit,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
-    onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onToolAnswer: ((toolCallId: String, answer: ToolApprovalState.Answered) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     selectionState: ChatSelectionState,
@@ -292,6 +298,10 @@ private fun ChatListNormal(
             state.animateScrollToItem(index)
         }
     }) }
+    var reanswer by remember(conversation.id) { mutableStateOf<AskUserHistoryAnchor?>(null) }
+    reanswer?.let { anchor ->
+        AskUserReanswerSheet(conversation.id, anchor, onDismiss = { reanswer = null })
+    }
     contextMessageId?.let { id ->
         ContextWorkbench(conversation.id, id, onDismiss = { contextMessageId = null })
     }
@@ -400,6 +410,7 @@ private fun ChatListNormal(
                             onFork = {
                                 onForkMessage(node.currentMessage)
                             },
+                            onForkConversation = onForkConversation?.let { fork -> { fork(node.currentMessage) } },
                             onDelete = {
                                 onDelete(node.currentMessage)
                             },
@@ -421,6 +432,10 @@ private fun ChatListNormal(
                             onClearTranslation = onClearTranslation,
                             onToolApproval = onToolApproval,
                             onToolAnswer = onToolAnswer,
+                            onReanswerAskUser = { tool ->
+                                val index = node.currentMessage.parts.indexOfFirst { it === tool }
+                                if (index >= 0) reanswer = AskUserHistoryAnchor(node.currentMessage.id, index, tool)
+                            },
                             lastMessage = index == lastMessageIndex,
                         )
                     }

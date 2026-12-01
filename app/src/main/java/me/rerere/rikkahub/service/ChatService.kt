@@ -25,10 +25,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.agent.runAgent
+import me.rerere.ai.context.ContextMessageState
 import me.rerere.ai.context.ContextSelection
 import me.rerere.ai.context.ContextSource
 import me.rerere.ai.context.ToolRunRecord
@@ -52,10 +54,15 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.finishReasoning
+import me.rerere.ai.ui.toolStepIndices
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.local.askUserQuestions
+import me.rerere.rikkahub.data.ai.tools.local.parseAskUserAnswers
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
@@ -72,8 +79,11 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ContextCopyContent
 import me.rerere.rikkahub.data.model.ContextInsertionPosition
 import me.rerere.rikkahub.data.model.insertContextNodes
+import me.rerere.rikkahub.data.model.copyForContextTransfer
+import me.rerere.rikkahub.data.model.prepareContextCopy
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
 import me.rerere.rikkahub.data.model.deleteMessage
@@ -104,6 +114,7 @@ import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.uuid.Uuid
@@ -661,6 +672,7 @@ class ChatService(
         approved: Boolean,
         reason: String = "",
         answer: String? = null,
+        askUserForm: JsonObject? = null,
     ) {
         val session = sessionManager.getOrCreate(conversationId)
         val manual = session.state.value.currentMessages.firstNotNullOfOrNull { message ->
@@ -685,7 +697,7 @@ class ChatService(
                         if (tool.toolCallId != toolCallId || !tool.isPending) return@editContextHistory conversation
                         val updated = tool.copy(
                             output = listOf(UIMessagePart.Text(answer ?: "Tool execution denied by user: $reason")),
-                            approvalState = if (answer != null) ToolApprovalState.Answered(answer) else ToolApprovalState.Denied(reason),
+                            approvalState = if (answer != null) ToolApprovalState.Answered(answer, askUserForm) else ToolApprovalState.Denied(reason),
                         )
                         conversation.upsertMessage(node.id, node.currentMessage.copy(parts = node.currentMessage.parts.toMutableList().also { it[index] = updated }))
                     }
@@ -708,7 +720,7 @@ class ChatService(
                     afterPreviousGeneration(previousJob) {
                         ensureInitialized(session)
                         val newApprovalState = when {
-                            answer != null -> ToolApprovalState.Answered(answer)
+                            answer != null -> ToolApprovalState.Answered(answer, askUserForm)
                             approved -> ToolApprovalState.Approved
                             else -> ToolApprovalState.Denied(reason)
                         }
@@ -1535,7 +1547,7 @@ class ChatService(
             ?: throw NotFoundException("Message no longer exists")
         check(expectedMessage == null || original == expectedMessage) { "消息已发生变化，请重新打开编辑器" }
         val changedCalls = parts.filterIsInstance<UIMessagePart.Tool>().filter { edited ->
-            val previous = original.getTools().find { it.toolCallId == edited.toolCallId }
+            val previous = original.getTools().find { it.toolCallId == edited.toolCallId && it.toolBatchId == edited.toolBatchId }
             previous == null || previous.toolName != edited.toolName || previous.input != edited.input ||
                 (previous.isExecuted && !edited.isExecuted)
         }
@@ -1543,7 +1555,7 @@ class ChatService(
             val node = conversation.getMessageNodeByMessageId(messageId) ?: throw NotFoundException("Message no longer exists")
             check(node.currentMessage == original) { "Message changed while editing; reopen the editor" }
             val edited = parts.map { part ->
-                if (part is UIMessagePart.Tool && changedCalls.any { it.toolCallId == part.toolCallId }) {
+                if (part is UIMessagePart.Tool && changedCalls.any { it.toolCallId == part.toolCallId && it.toolBatchId == part.toolBatchId }) {
                     part.copy(approvalState = ToolApprovalState.Pending)
                 } else part
             }
@@ -1610,31 +1622,49 @@ class ChatService(
         val source = (if (sourceBranchId == null) getConversation(sourceId)
         else conversationRepo.getBranchConversation(sourceId, sourceBranchId))
             ?: throw NotFoundException("Source conversation or branch not found")
-        getConversation(targetId) ?: throw NotFoundException("Target conversation not found")
-        val originals = source.currentMessages.filter { it.id in messageIds }
-        require(originals.size == messageIds.size && originals.isNotEmpty()) { "Selected source messages changed" }
-        require(mode in setOf("original", "text", "merged"))
-        val copies = originals.map { message ->
-            val idMap = (if (mode == "original") message.getTools() else emptyList()).associate { tool ->
-                val newId = "ctx_${Uuid.random()}"
-                tool.toolCallId to newId
+        val activeBranch = conversationRepo.getConversationTree(targetId).branches.firstOrNull { it.active }
+        return saveContextCopy(targetId, activeBranch?.id, position, source.prepareContextCopy(messageIds, mode))
+    }
+
+    internal suspend fun saveContextCopy(
+        targetId: Uuid,
+        targetBranchId: String?,
+        position: ContextInsertionPosition,
+        content: ContextCopyContent,
+    ): List<Uuid> {
+        require(content.messages.isNotEmpty()) { "没有可复制的内容" }
+        val clonedFiles = mutableMapOf<String, String>()
+        var committed = false
+        try {
+            return withLoadedSession(targetId, createIfMissing = false) { session ->
+                var copies = emptyList<MessageNode>()
+                session.changeBranch {
+                    val prepare = conversationStore.prepareWrite()
+                    val target = if (targetBranchId == null) session.state.value else
+                        checkNotNull(conversationRepo.getBranchConversation(targetId, targetBranchId)) { "目标分支已删除" }
+                    target.insertContextNodes(position, emptyList()) // Resolve the anchor before copying attachments.
+                    copies = withContext(Dispatchers.IO) {
+                        content.messages.map { message ->
+                            MessageNode.of(message.copyForContextTransfer { path ->
+                                clonedFiles.getOrPut(path) {
+                                    copyChatFile(path).also { check(it != path) { "复制附件失败，原消息仍在来源会话" } }
+                                }
+                            })
+                        }
+                    }
+                    conversationRepo.insertContextCopy(targetId, targetBranchId, position, copies, prepare).also {
+                        committed = true
+                    }
+                }
+                copies.map { it.id }
             }
-            val parts = if (mode == "original") message.parts.mapIndexed { index, part ->
-                val content = if (part is UIMessagePart.Reasoning && index in message.contextState.invalidOpaqueParts) part.withUserReasoning(part.reasoning) else part
-                val cloned = content.mapLocalFileUrls(::copyChatFile)
-                if (cloned is UIMessagePart.Tool) cloned.copy(toolCallId = idMap.getValue(cloned.toolCallId), approvalState = ToolApprovalState.Pending) else cloned
-            } else listOf(UIMessagePart.Text(message.parts.joinToString("\n") { it.contextText() }))
-            message.copy(
-                id = Uuid.random(), parts = parts,
-                contextState = me.rerere.ai.context.ContextMessageState(sources = listOf(ContextSource(sourceId.toString(), message.id.toString(), description = "Copied ${message.role}"))),
-                usage = null, lastUsage = null, stepCount = null, translation = null, isContextCheckpoint = false,
-            )
+        } finally {
+            if (!committed && clonedFiles.isNotEmpty()) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    filesManager.deleteChatFiles(clonedFiles.values.map { it.toUri() })
+                }
+            }
         }
-        val final = if (mode == "merged") listOf(UIMessage.user(copies.joinToString("\n\n") { "[${it.role}]\n${it.toText()}" }).copy(
-            contextState = me.rerere.ai.context.ContextMessageState(sources = copies.flatMap { it.contextState.sources }),
-        )) else copies
-        // Historical calls are context data; copying them neither authorizes nor executes a tool.
-        return insertContextMessages(targetId, position, final)
     }
 
     /** Explicit tool-only action. A new attempt is persisted; no model request is made. */
@@ -1715,66 +1745,98 @@ class ChatService(
         selection: ContextSelection = ContextSelection(),
         newVariant: Boolean = false,
         reviewBeforeSend: Boolean = true,
+        branchOnConfirm: Boolean = false,
     ): RequestReviewGate {
+        require(!branchOnConfirm || reviewBeforeSend)
         val gate = RequestReviewGate()
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
             check(session.getJob()?.isActive != true) { "Conversation is busy" }
-            session.inbox.pause()
+            if (!branchOnConfirm) session.inbox.pause()
             val job = launchGenerationJob(conversationId) {
+                val owner = checkNotNull(currentCoroutineContext()[Job])
                 var responseId = Uuid.random()
                 val runId = Uuid.random()
                 var capturedReply: UIMessage? = null
+                var branchCommitted = false
                 var finishStatus = "interrupted"
                 try {
                     ensureInitialized(session)
                     session.flush()
                     val source = session.state.value
+                    val sourceIncarnation = session.incarnation
                     val anchorIndex = source.messageNodes.indexOfFirst { it.currentMessage.id == messageId }
                     require(anchorIndex >= 0) { "Breakpoint no longer exists" }
+                    val anchor = source.messageNodes[anchorIndex]
+                    val original = anchor.currentMessage
                     val history = contextAtBreakpoint(source.currentMessages, messageId, partIndex, continueAfter, selection)
                     val historyIds = history.mapTo(HashSet()) { it.id.toString() }
                     val requestSelection = selection.copy(messageOrder = selection.messageOrder.filter { it in historyIds })
-                    val replace = source.messageNodes[anchorIndex].role == MessageRole.ASSISTANT
+                    val replace = original.role == MessageRole.ASSISTANT
                     val prefixParts = if (replace) history.lastOrNull()?.takeIf { it.id == messageId }?.parts.orEmpty() else emptyList()
-                    if (replace && !newVariant) responseId = messageId
-                    val turn = requestFactory.createContext(settingsStore.awaitLoaded(), source)
-                    val replyNodeId = if (replace) source.messageNodes[anchorIndex].id else Uuid.random()
-                    var initialized = false
-                    fun applyPreview(message: UIMessage) {
-                        val updated = session.update { latest ->
-                            if (!initialized) {
-                                check(latest.messageNodes == source.messageNodes) { "History changed after the preview was prepared" }
-                                initialized = true
-                                if (replace && !newVariant) {
-                                    val node = latest.messageNodes[anchorIndex]
-                                    val original = node.currentMessage
-                                    val generated = message.copy(id = original.id, parts = prefixParts + message.parts, contextState = original.contextState.copy(
-                                        originalParts = original.contextState.originalParts ?: original.parts,
-                                        excludedParts = original.contextState.excludedParts.filterTo(mutableSetOf()) { it < prefixParts.size },
-                                        invalidOpaqueParts = original.contextState.invalidOpaqueParts.filterTo(mutableSetOf()) { it < prefixParts.size },
-                                        manualToolExecution = true, requestSelection = requestSelection,
-                                    ))
-                                    latest.upsertMessage(node.id, generated)
-                                } else if (replace) {
-                                    val original = source.messageNodes[anchorIndex].currentMessage
-                                    latest.upsertMessage(replyNodeId, message.copy(parts = prefixParts + message.parts, contextState = original.contextState.copy(
-                                        originalParts = original.contextState.originalParts ?: original.parts,
-                                        excludedParts = original.contextState.excludedParts.filterTo(mutableSetOf()) { it < prefixParts.size },
-                                        invalidOpaqueParts = original.contextState.invalidOpaqueParts.filterTo(mutableSetOf()) { it < prefixParts.size },
-                                        manualToolExecution = true, requestSelection = requestSelection,
-                                    )))
+                    if (replace && !newVariant && !branchOnConfirm) responseId = messageId
+                    val replyNodeId = if (replace) anchor.id else Uuid.random()
+                    val replyState = if (replace) {
+                        val state = original.contextState
+                        state.copy(
+                            originalParts = if (branchOnConfirm) null else state.originalParts ?: original.parts,
+                            excludedParts = state.excludedParts.filterTo(mutableSetOf()) { it < prefixParts.size },
+                            invalidOpaqueParts = state.invalidOpaqueParts.filterTo(mutableSetOf()) { it < prefixParts.size },
+                            toolRuns = if (branchOnConfirm) emptyList() else state.toolRuns,
+                            manualToolExecution = true,
+                            requestSelection = requestSelection,
+                        )
+                    } else {
+                        ContextMessageState(manualToolExecution = true, requestSelection = requestSelection)
+                    }
+                    var expectedNodes = source.messageNodes
+                    var wroteReply = false
+                    if (branchOnConfirm) {
+                        gate.onMainApproved = {
+                            val committed = session.changeBranch(owner = owner) {
+                                check(session.incarnation == sourceIncarnation && session.state.value.messageNodes == expectedNodes) {
+                                    "History changed after the preview was prepared"
                                 }
-                                else latest.copy(messageNodes = latest.messageNodes.take(anchorIndex + 1) + MessageNode(replyNodeId, listOf(message.copy(contextState = me.rerere.ai.context.ContextMessageState(manualToolExecution = true, requestSelection = requestSelection)))) + latest.messageNodes.drop(anchorIndex + 1))
-                            } else {
-                                val node = latest.messageNodes.first { it.id == replyNodeId }
-                                val generated = message.copy(id = node.currentMessage.id, parts = prefixParts + message.parts, contextState = node.currentMessage.contextState)
+                                val revise: ((UIMessage) -> UIMessage)? = if (replace) {
+                                    { message -> message.copy(
+                                        id = responseId,
+                                        parts = prefixParts,
+                                        annotations = emptyList(),
+                                        finishedAt = null,
+                                        usage = null,
+                                        lastUsage = null,
+                                        generationTimeMs = null,
+                                        stepCount = null,
+                                        translation = null,
+                                        contextState = replyState,
+                                    ) }
+                                } else null
+                                conversationRepo.createConversationBranch(conversationId, messageId, revise)
+                            }
+                            expectedNodes = committed.messageNodes
+                            branchCommitted = true
+                            session.inbox.pause()
+                        }
+                    }
+                    fun applyPreview(message: UIMessage) {
+                        if (branchOnConfirm && !branchCommitted) return
+                        val generated = message.copy(id = responseId, parts = prefixParts + message.parts, contextState = replyState)
+                        val updated = session.update { latest ->
+                            if (!wroteReply) {
+                                check(latest.messageNodes == expectedNodes) { "History changed after the preview was prepared" }
+                            }
+                            if (replace || wroteReply) {
                                 latest.upsertMessage(replyNodeId, generated)
+                            } else {
+                                latest.copy(messageNodes = latest.messageNodes.take(anchorIndex + 1) +
+                                    MessageNode(replyNodeId, listOf(generated)) + latest.messageNodes.drop(anchorIndex + 1))
                             }
                         }
-                        capturedReply = updated.currentMessages.firstOrNull { it.id == responseId }
+                        wroteReply = true
+                        capturedReply = updated.getMessageNodeByMessageId(responseId)?.currentMessage
                         session.replyMessageId.value = responseId
                     }
+                    val turn = requestFactory.createContext(settingsStore.awaitLoaded(), source)
                     val (request, hooks) = requestFactory.createAgent(
                         turn, history, session.processingStatus,
                         selection = requestSelection, reviewGate = gate.takeIf { reviewBeforeSend }, resumeLastMessage = false,
@@ -1784,28 +1846,37 @@ class ChatService(
                     )
                     withContext(Dispatchers.IO) {
                         runAgent(request, hooks).collect { event ->
-                        when (event) {
-                            is AgentEvent.MessageUpdated -> {
-                                applyPreview(event.message)
+                            when (event) {
+                                is AgentEvent.MessageUpdated -> applyPreview(event.message)
+                                is AgentEvent.Finished -> {
+                                    finishStatus = if (event.reason is AgentFinishReason.AwaitingApproval) "awaiting_tool_approval" else "completed"
+                                }
+                                is AgentEvent.Retrying -> logRetry(event.attempt)
                             }
-                            is AgentEvent.Finished -> {
-                                finishStatus = if (event.reason is AgentFinishReason.AwaitingApproval) "awaiting_tool_approval" else "completed"
-                            }
-                            is AgentEvent.Retrying -> logRetry(event.attempt)
                         }
                     }
-                    }
-                    // Direct regeneration retains its identity; re-associate snapshots with that visible reply.
                     _generationDoneFlow.emit(conversationId)
                 } catch (e: Exception) {
                     finishStatus = if (e is CancellationException) "cancelled" else "failed"
-                    if (e !is CancellationException) gate.fail(e.message ?: e.javaClass.simpleName)
-                    if (e !is CancellationException) addError(e, conversationId)
+                    if (e is CancellationException) throw e
+                    gate.fail(e.message ?: e.javaClass.simpleName)
+                    addError(e, conversationId)
+                    // A failed draft should not trigger normal generation completion work.
+                    if (branchOnConfirm && !branchCommitted) {
+                        throw CancellationException("Branch preview ended before dispatch").apply { initCause(e) }
+                    }
                 } finally {
                     withContext(NonCancellable) {
                         contextRequestStore.finish(runId, conversationId, finishStatus, capturedReply)
                         session.processingStatus.value = null
-                        session.finishGeneration()
+                        if (capturedReply != null) {
+                            session.update { current ->
+                                val node = current.getMessageNodeByMessageId(responseId) ?: return@update current
+                                val reply = node.messages.first { it.id == responseId }.finishReasoning()
+                                current.upsertMessage(node.id, reply).copy(updateAt = Instant.now())
+                            }
+                            session.flush()
+                        }
                     }
                 }
             }
@@ -1813,6 +1884,58 @@ class ChatService(
             session.setJob(job)
         }
         return gate
+    }
+
+    /** Save a revised human answer at a tool boundary on its own branch. */
+    internal suspend fun reanswerAskUser(
+        conversationId: Uuid,
+        messageId: Uuid,
+        partIndex: Int,
+        expected: UIMessagePart.Tool,
+        answer: ToolApprovalState.Answered,
+    ): UIMessage = withLoadedSession(conversationId, createIfMissing = false) { session ->
+        session.changeBranch {
+            conversationRepo.createConversationBranch(conversationId, messageId) { original ->
+                val tool = original.parts.getOrNull(partIndex) as? UIMessagePart.Tool ?: error("Question no longer exists")
+                check(tool == expected && expected.toolName == ASK_USER_TOOL_NAME) { "Question changed while editing" }
+                val questions = tool.askUserQuestions()
+                val values = parseAskUserAnswers(answer.answer).orEmpty()
+                require(questions.isNotEmpty() && questions.size == values.size && questions.all { !values[it.id].isNullOrBlank() }) {
+                    "Answer each question before saving"
+                }
+                val revised = tool.copy(
+                    approvalState = answer,
+                    output = listOf(UIMessagePart.Text(answer.answer)),
+                    startedAt = null,
+                    finishedAt = null,
+                )
+                val end = original.parts.toolStepIndices(partIndex).last() + 1
+                val parts = original.parts.take(end).toMutableList().also { it[partIndex] = revised }
+                original.copy(
+                    id = Uuid.random(),
+                    parts = parts,
+                    annotations = emptyList(),
+                    finishedAt = null,
+                    usage = null,
+                    generationTimeMs = null,
+                    lastUsage = null,
+                    stepCount = null,
+                    translation = null,
+                    contextState = original.contextState.copy(
+                        originalParts = null,
+                        excluded = false,
+                        excludedParts = original.contextState.excludedParts.filterTo(mutableSetOf()) { it < end && it != partIndex },
+                        invalidOpaqueParts = original.contextState.invalidOpaqueParts.filterTo(mutableSetOf()) { it < end },
+                        sources = original.contextState.sources + ContextSource(
+                            conversationId.toString(), messageId.toString(), partIndex, description = "Reanswered ask_user",
+                        ),
+                        toolRuns = emptyList(),
+                        manualToolExecution = true,
+                        requestSelection = null,
+                    ),
+                )
+            }
+        }.currentMessages.last()
     }
 
     suspend fun createConversationBranch(conversationId: Uuid, messageId: Uuid): Conversation =
@@ -1832,6 +1955,20 @@ class ChatService(
             val tree = conversationRepo.getConversationTree(conversationId)
             val branch = tree.branchForNode(nodeId.toString()) ?: return@withLoadedSession current
             session.changeBranch { conversationRepo.switchConversationBranch(conversationId, branch.id) }
+        }
+
+    suspend fun revealBranchMessage(conversationId: Uuid, nodeId: Uuid, messageId: Uuid): Conversation =
+        withLoadedSession(conversationId, createIfMissing = false) { session ->
+            val current = session.state.value
+            if (current.messageNodes.any { it.id == nodeId && it.currentMessage.id == messageId }) {
+                return@withLoadedSession current
+            }
+            session.changeBranch {
+                val branch = conversationRepo.getConversationTree(conversationId)
+                    .branchForMessage(nodeId.toString(), messageId.toString())
+                    ?: throw NotFoundException("This reply version is not selected on a saved path")
+                conversationRepo.switchConversationBranch(conversationId, branch.id)
+            }
         }
 
     suspend fun forkConversationAtMessage(

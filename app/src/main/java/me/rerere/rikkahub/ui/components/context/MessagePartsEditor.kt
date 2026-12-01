@@ -85,12 +85,12 @@ fun MessagePartsEditor(
                     try {
                         var draft = inputs.map { it.compile() }
                         val changedTools = draft.map { it.part }.filterIsInstance<UIMessagePart.Tool>().filter { tool ->
-                            message.getTools().none { it.toolCallId == tool.toolCallId && it.toolName == tool.toolName && it.input == tool.input && !(it.isExecuted && !tool.isExecuted) }
+                            message.getTools().none { it.toolCallId == tool.toolCallId && it.toolBatchId == tool.toolBatchId && it.toolName == tool.toolName && it.input == tool.input && !(it.isExecuted && !tool.isExecuted) }
                         }
                         if (changedTools.isNotEmpty()) {
                             draft = draft.map { entry ->
                                 val call = entry.part as? UIMessagePart.Tool
-                                if (call != null && changedTools.any { it.toolCallId == call.toolCallId }) entry.copy(part = call.copy(approvalState = ToolApprovalState.Pending)) else entry
+                                if (call != null && changedTools.any { it.toolCallId == call.toolCallId && it.toolBatchId == call.toolBatchId }) entry.copy(part = call.copy(approvalState = ToolApprovalState.Pending)) else entry
                             }
                         }
                         draft = draft.mapIndexed { index, item ->

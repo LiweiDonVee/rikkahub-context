@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.context
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -15,31 +16,64 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import me.rerere.ai.context.ContextSelection
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.conversationIntent
+import me.rerere.rikkahub.data.ai.LoopbackProvider
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.event.AppEvent
+import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.forkConversationTitle
 import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.data.model.ContextInsertionPosition
+import me.rerere.rikkahub.ui.components.context.AskUserHistoryAnchor
+import me.rerere.rikkahub.ui.components.context.AskUserReanswerSheet
 import me.rerere.rikkahub.ui.components.context.ContextConversationPicker
 import me.rerere.rikkahub.ui.components.context.ContextInsertionSheet
-import me.rerere.rikkahub.ui.components.context.ContextTransferPanel
 import me.rerere.rikkahub.ui.components.context.ContextWorkbench
 import me.rerere.rikkahub.ui.components.context.MessagePartsEditor
+import me.rerere.rikkahub.ui.components.message.ChatMessage
+import me.rerere.rikkahub.ui.hooks.rememberCustomTtsState
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantPresetMessages
+import me.rerere.rikkahub.ui.pages.chat.ConversationBranchComparisonSheet
 import me.rerere.rikkahub.ui.pages.chat.ConversationBranchSheet
+import me.rerere.rikkahub.ui.pages.chat.ConversationQuestionsSheet
 import me.rerere.rikkahub.ui.theme.ColorMode
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import me.rerere.rikkahub.ui.theme.CustomColors
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ui.toast.rememberToasterState
 import org.junit.After
 import org.junit.Assert.*
@@ -47,6 +81,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
 @RunWith(AndroidJUnit4::class)
@@ -84,33 +121,243 @@ class ContextWorkbenchUiTest {
             }
         } }
     }
-    @Test fun branchSheetShowsBothPathsAndOpensTheSelectedHistory() = runBlocking {
+    @Test fun historicalQuestionOffersOriginalChoicesAndSavesOnlyOnCommit() = runBlocking {
         settings.awaitLoaded()
-        val question = UIMessage.user("Organize the research notes")
+        val previous = """{"answers":{"choice":"Blue"}}"""
+        val question = UIMessagePart.Tool(
+            "ask-fixture", "ask_user",
+            """{"questions":[{"id":"choice","question":"Which color should we use?","options":["Blue","Green"],"selection_type":"single"}]}""",
+            output = listOf(UIMessagePart.Text(previous)),
+            approvalState = ToolApprovalState.Answered(previous),
+        )
+        val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(question))
+        persist(message)
+        val repo = GlobalContext.get().get<ConversationRepository>()
+        show {
+            val current by service.getConversationFlow(conversationId).collectAsState()
+            var anchor by remember { mutableStateOf<AskUserHistoryAnchor?>(null) }
+            CompositionLocalProvider(LocalTTSState provides rememberCustomTtsState()) {
+                current.messageNodes.firstOrNull()?.let { node ->
+                    ChatMessage(
+                        node = node, onFork = {}, onRegenerate = {}, onEdit = {}, onShare = {},
+                        onDelete = {}, onUpdate = {},
+                        onReanswerAskUser = { anchor = AskUserHistoryAnchor(node.currentMessage.id, 0, it) },
+                    )
+                }
+            }
+            anchor?.let { AskUserReanswerSheet(conversationId, it, onDismiss = { anchor = null }) }
+        }
+
+        val res = instrumentation.targetContext
+        val reanswer = res.getString(R.string.chat_message_tool_ask_reanswer)
+        val save = res.getString(R.string.chat_message_tool_ask_save_branch)
+        val cancel = res.getString(R.string.cancel)
+        click(reanswer)
+        waitFor { findText(save) != null }
+        assertNotNull(findText("Blue"))
+        assertNotNull(findText("Green"))
+        screenshot("context-ask-user-reanswer.png")
+        click(cancel)
+        waitFor { findText(save) == null }
+        assertTrue(repo.getConversationTree(conversationId).branches.isEmpty())
+
+        click(reanswer)
+        click("Green")
+        click(save)
+        waitFor { service.getConversationFlow(conversationId).value.currentMessages.single().id != message.id }
+        assertEquals(2, repo.getConversationTree(conversationId).branches.size)
+        val saved = service.getConversation(conversationId)!!.currentMessages.single().getTools().single()
+        assertEquals("""{"answers":{"choice":"Green"}}""", (saved.approvalState as ToolApprovalState.Answered).answer)
+        assertTrue(service.contextRequestStore.observe(conversationId).first().isEmpty())
+    }
+
+    @Test fun branchMapSearchFindsFullSharedTextAndCanChooseAnInactivePath() = runBlocking {
+        settings.awaitLoaded()
+        val question = UIMessage.user("Organize the research notes. " + "Earlier evidence. ".repeat(9) + "SharedOrchidTrail")
         val original = UIMessage.assistant("Original research outline")
         persist(listOf(question, original))
-        val current = service.createConversationBranch(conversationId, question.id)
-        service.insertContextMessages(conversationId, ContextInsertionPosition.End, listOf(UIMessage.user("Collect a second interpretation")))
+        service.createConversationBranch(conversationId, question.id)
+        val secondPath = UIMessage.user("Collect a second interpretation")
+        service.insertContextMessages(
+            conversationId, ContextInsertionPosition.End, listOf(secondPath, UIMessage.assistant("Detailed interpretation")),
+        )
+        service.createConversationBranch(conversationId, secondPath.id)
+        service.insertContextMessages(conversationId, ContextInsertionPosition.End, listOf(UIMessage.assistant("Short interpretation")))
         val repository = GlobalContext.get().get<ConversationRepository>()
+        val tree = repository.getConversationTree(conversationId)
+        var selection by mutableStateOf<Pair<String, Uuid>?>(null)
         show {
             val scope = rememberCoroutineScope()
-            val selected by service.getConversationFlow(conversationId).collectAsState()
-            ConversationBranchSheet(
-                conversation = selected,
+            val current by service.getConversationFlow(conversationId).collectAsState()
+            if (selection == null) ConversationBranchSheet(
+                conversation = current,
                 onDismiss = {},
                 loadTree = { repository.getConversationTree(conversationId) },
-                onSelect = { branchId, _ ->
-                    if (branchId != null) scope.launch { service.switchConversationBranch(conversationId, branchId) }
+                findMessages = { repository.searchConversationMessages(conversationId, it) },
+                onSelect = { branchId, nodeId ->
+                    if (branchId != null && nodeId != null) scope.launch {
+                        service.switchConversationBranch(conversationId, branchId)
+                        selection = branchId to nodeId
+                    }
                 },
             )
         }
-        val active = instrumentation.targetContext.getString(R.string.chat_branch_tree_active)
-        waitFor { findText(active) != null }
-        assertEquals(question.id, current.currentMessages.single().id)
-        screenshot("context-v5-branch-tree.png")
-        click("Original research outline")
-        waitFor { service.getConversationFlow(conversationId).value.currentMessages.last().id == original.id }
-        assertEquals(listOf(question.id, original.id), repository.getConversationById(conversationId)!!.currentMessages.map { it.id })
+        val res = instrumentation.targetContext
+        val active = res.getString(R.string.chat_branch_tree_current_path, res.getString(R.string.chat_branch_tree_path, 3))
+        waitFor { findText(active, substring = true) != null && findText("Detailed interpretation", substring = true) != null }
+        screenshot("context-branch-visual-tree.png")
+        setText("", "SharedOrchidTrail")
+        waitFor { findText("[SharedOrchidTrail]", substring = true) != null }
+        click("[SharedOrchidTrail]", substring = true)
+        waitFor { findText(res.getString(R.string.chat_branch_tree_choose_path)) != null }
+        assertNotNull(findText("Original research outline", substring = true))
+        assertEquals(tree, repository.getConversationTree(conversationId))
+        screenshot("context-branch-visual-search.png")
+        click(res.getString(R.string.chat_branch_tree_path, 1))
+        waitFor { selection != null }
+        assertEquals(tree.branches.first().id, selection!!.first)
+        assertEquals(repository.getConversationById(conversationId)!!.messageNodes.first().id, selection!!.second)
+        assertEquals(listOf(question, original), repository.getConversationById(conversationId)!!.currentMessages)
+    }
+
+    @Test fun messageMenuOpensAStandaloneForkWithItsOwnHistory() = runBlocking {
+        settings.awaitLoaded()
+        val prompt = UIMessage.user("Standalone fixture prompt")
+        val anchor = UIMessage.assistant("Independent fork anchor")
+        val tail = UIMessage.user("Original chat only")
+        persist(listOf(prompt, anchor, tail))
+        val repository = GlobalContext.get().get<ConversationRepository>()
+        val source = repository.getConversationById(conversationId)!!
+        val sourceTree = repository.getConversationTree(conversationId)
+        val expectedTitle = forkConversationTitle(source.title, repository.getTitlesOfAssistant(source.assistantId))
+        scenario = ActivityScenario.launch(conversationIntent(instrumentation.targetContext, conversationId.toString()))
+        openMessageMenu("Independent fork anchor")
+        val res = instrumentation.targetContext
+        val standalone = res.getString(R.string.chat_branch_create_conversation)
+        waitFor { findText(standalone) != null }
+        assertNotNull(findText(res.getString(R.string.chat_branch_create_here)))
+        screenshot("context-branch-split-actions.png")
+        click(standalone)
+        val fork = withTimeout(10_000) {
+            repository.getConversationsOfAssistant(source.assistantId).first { it.any { item -> item.title == expectedTitle } }
+                .single { it.title == expectedTitle }
+        }
+        extraConversations.add(fork.id)
+        waitFor { findText(expectedTitle) != null && findText("Independent fork anchor", substring = true) != null }
+        assertNull(findText("Original chat only", substring = true))
+        val saved = repository.getConversationById(fork.id)!!
+        assertNotEquals(source.id, saved.id)
+        assertEquals(source.assistantId, saved.assistantId)
+        assertEquals(listOf(prompt.toText(), anchor.toText()), saved.currentMessages.map { it.toText() })
+        assertTrue(saved.messageNodes.zip(source.messageNodes).all { (copied, original) -> copied.id != original.id })
+        assertEquals(source.currentMessages, repository.getConversationById(conversationId)!!.currentMessages)
+        assertEquals(sourceTree, repository.getConversationTree(conversationId))
+        assertTrue(service.contextRequestStore.observe(fork.id).first().isEmpty())
+        assertNull(service.getGenerationJobStateFlow(fork.id).first())
+    }
+
+    @Test fun searchFindsAnOlderBranchByOptionAndOpensItsSavedAnswer() = runBlocking {
+        settings.awaitLoaded()
+        val user = UIMessage.user("Consider two routes")
+        val question = UIMessagePart.Tool(
+            "ask-history", "ask_user",
+            """{"questions":[{"id":"route","question":"Which route?","options":["Coast","Mountain"],"selection_type":"single"}]}""",
+            output = listOf(UIMessagePart.Text("""{"answers":{"route":"Take a ferry"}}""")),
+            toolBatchId = Uuid.random(),
+        )
+        val original = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(question))
+        persist(listOf(user, original))
+        service.createConversationBranch(conversationId, user.id)
+        val repository = GlobalContext.get().get<ConversationRepository>()
+        var located by mutableStateOf(false)
+        show {
+            val scope = rememberCoroutineScope()
+            if (!located) {
+                ConversationQuestionsSheet(
+                    onDismiss = {},
+                    loadQuestions = { repository.getConversationQuestions(conversationId) },
+                    onLocate = { entry ->
+                        scope.launch {
+                            service.revealBranchMessage(conversationId, entry.nodeId, entry.messageId)
+                            located = true
+                        }
+                    },
+                )
+            }
+        }
+        val res = instrumentation.targetContext
+        waitFor { findText("Which route?") != null }
+        setText("", "unknown")
+        waitFor { findText("Which route?") == null }
+        setText("unknown", "Mountain")
+        waitFor { findText("Which route?") != null }
+        screenshot("context-branch-question-search.png")
+        click("Which route?")
+        assertNotNull(findText("Mountain", substring = true))
+        assertNotNull(findText("Take a ferry"))
+        screenshot("context-branch-question-detail.png")
+        click(res.getString(R.string.chat_questions_locate))
+        waitFor { located }
+        assertEquals(original.id, repository.getConversationById(conversationId)!!.currentMessages.last().id)
+        assertTrue(service.contextRequestStore.observe(conversationId).first().isEmpty())
+    }
+
+    @Test fun branchComparisonShowsArchivedRepliesUsageAndRequestDiffWithoutSwitchingBranches() = runBlocking {
+        settings.awaitLoaded()
+        val user = UIMessage.user("Compare routes")
+        fun answer(choice: String) = UIMessagePart.Tool(
+            "route", "ask_user",
+            """{"questions":[{"id":"route","question":"Which route?","options":["Coast","Mountain"],"selection_type":"single"}]}""",
+            output = listOf(UIMessagePart.Text("""{"answers":{"route":"$choice"}}""")),
+        )
+        val first = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(answer("Coast"), UIMessagePart.Text("The coast has a ferry.")),
+            usage = TokenUsage(30, 5, 3, 35))
+        val second = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(answer("Mountain"), UIMessagePart.Text("The mountain has a railway.")),
+            usage = TokenUsage(42, 8, 7, 50))
+        persist(listOf(user, first))
+        service.createConversationBranch(conversationId, user.id)
+        service.insertContextMessages(conversationId, ContextInsertionPosition.End, listOf(second))
+        val repository = GlobalContext.get().get<ConversationRepository>()
+        val store = service.contextRequestStore
+        val tree = repository.getConversationTree(conversationId)
+        for ((reply, value) in listOf(first to "coast", second to "mountain")) {
+            val run = Uuid.random()
+            val control = store.control(conversationId, run, reply.id, "fixture", emptyList(), ContextSelection(), emptyList())
+            val body = control.prepare("openai_chat_completions", "https://example.test/v1/chat", """{"model":"fixture","choice":"$value"}""")
+            control.dispatched(body)
+            control.transportFinished(200, null)
+            store.finish(run, conversationId, "completed", reply)
+        }
+        show {
+            ConversationBranchComparisonSheet(
+                tree = tree,
+                store = store,
+                onDismiss = {},
+                loadComparison = { a, b -> repository.compareBranches(conversationId, a, b) },
+            )
+        }
+        val res = instrumentation.targetContext
+        waitFor {
+            findText("The coast has a ferry.") != null &&
+                findText("The mountain has a railway.") != null &&
+                findText("/choice") != null
+        }
+        assertNotNull(findText(res.getString(R.string.chat_branch_compare_usage, 42, 8, 7)))
+        assertNotNull(findText(res.getString(R.string.chat_branch_compare_usage, 30, 5, 3)))
+        assertNotNull(findText(res.getString(R.string.chat_branch_compare_choices)))
+        assertNotNull(findText("Coast"))
+        assertNotNull(findText("Mountain"))
+        screenshot("context-branch-compare.png")
+        val branchOne = res.getString(R.string.chat_branch_tree_path, 1)
+        val branchTwo = res.getString(R.string.chat_branch_tree_path, 2)
+        click("A · $branchTwo")
+        click(branchOne)
+        waitFor { findText("A · $branchOne") != null && findText("B · $branchTwo") != null }
+        click(res.getString(R.string.chat_branch_compare_view_request))
+        waitFor { findText("choice", substring = true) != null }
+        assertEquals(tree, repository.getConversationTree(conversationId))
+        assertEquals(2, store.observe(conversationId).first().size)
+        assertNull(service.getGenerationJobStateFlow(conversationId).first())
     }
 
     @Test fun textOnlyHistoryCanGainItsFirstThoughtWithoutDispatchAndUseNativeWorkbenchTabs() = runBlocking {
@@ -284,27 +531,459 @@ class ContextWorkbenchUiTest {
         assertTrue(service.contextRequestStore.observe(empty.id).first().isEmpty())
     }
 
-    @Test fun copyingOutUsesTheSameTargetBrowserAndAnExplicitPosition() = runBlocking {
+    @Test fun outboundCopyPreviewsBothBranchesAndCommitsOnlyTheSelectedTargetPath() = runBlocking {
         settings.awaitLoaded()
-        val sourceMessage = UIMessage.assistant("Outbound selected message")
-        persist(listOf(sourceMessage, UIMessage.user("Keep this source neighbor")))
-        val source = service.getConversation(conversationId)!!
-        val target = extraConversation("Outbound target fixture", settings.settingsFlow.value.assistantId, listOf(UIMessage.user("Anchor one"), UIMessage.assistant("Anchor two")))
-        var copied by mutableStateOf<List<Uuid>>(emptyList())
-        var destination: Uuid? = null
-        show { if (copied.isEmpty()) Column(Modifier.fillMaxSize().padding(16.dp)) {
-            ContextTransferPanel(fixedSource = source, initialMessageId = sourceMessage.id, onDone = { id, nodes -> destination = id; copied = nodes })
-        } }
-        click("查找目标会话"); waitFor { findText("选择目标会话") != null }
-        setText("", "Outbound target"); click("Outbound target fixture")
+        LoopbackProvider("{}").use { server ->
+            val model = Model(modelId = "branch-copy-fixture")
+            val provider = ProviderSetting.OpenAI(name = "Branch copy loopback", baseUrl = server.baseUrl, models = listOf(model))
+            val assistant = Assistant(name = "Branch copy fixture", chatModelId = model.id, streamOutput = false)
+            extraAssistants += assistant.id
+            settings.update { it.copy(providers = it.providers + provider, assistants = it.assistants + assistant) }
+            try {
+                val cachedResult = UIMessagePart.Tool("cached-call", "lookup", """{"key":"fixture"}""",
+                    output = listOf(UIMessagePart.Text("Fixture cached result")), toolBatchId = Uuid.random())
+                val archivedReply = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+                    UIMessagePart.Text("Transfer archived reply"),
+                    cachedResult,
+                    UIMessagePart.Tool("no-result", "lookup", "{}"),
+                ))
+                val (source, target) = seedBranchCopy(assistant.id, archivedReply)
+                val repo = GlobalContext.get().get<ConversationRepository>()
+                val sourceBefore = repo.getConversationById(source.id)
+                val targetBefore = repo.getConversationById(target.id)
+                val sourceTree = repo.getConversationTree(source.id)
+                val targetTree = repo.getConversationTree(target.id)
+                suspend fun checkReadOnly() {
+                    assertEquals(sourceBefore, repo.getConversationById(source.id))
+                    assertEquals(targetBefore, repo.getConversationById(target.id))
+                    assertEquals(sourceTree, repo.getConversationTree(source.id))
+                    assertEquals(targetTree, repo.getConversationTree(target.id))
+                    assertTrue(service.contextRequestStore.observe(source.id).first().isEmpty())
+                    assertTrue(service.contextRequestStore.observe(target.id).first().isEmpty())
+                }
+
+                openBranchCopyPreview(source, target)
+                assertNotNull(findText("Fixture cached result", substring = true))
+                assertNotNull(findText("已略过 1 项", substring = true))
+                checkReadOnly()
+                click("取消预览")
+                waitFor { findText("预览跨会话复制") == null }
+                checkReadOnly()
+                assertTrue(server.bodies.isEmpty())
+
+                click("预览复制")
+                click("复制并打开目标")
+                waitFor {
+                    findText("Transfer destination fixture") != null &&
+                        findText("预览跨会话复制") == null && findText("上下文工作台") == null
+                }
+                val after = repo.getConversationById(target.id)!!
+                val afterTree = repo.getConversationTree(target.id)
+                val originalTargetBranch = targetTree.branches.single { it.active }
+                assertEquals(targetTree.branches.first().id, afterTree.branches.single { it.active }.id)
+                assertEquals(originalTargetBranch.tipId, afterTree.branches.single { it.id == originalTargetBranch.id }.tipId)
+                assertEquals(targetBefore!!.currentMessages, repo.getBranchConversation(target.id, originalTargetBranch.id)!!.currentMessages)
+                assertEquals(listOf("Destination shared opening", "Destination archived anchor", "Transfer source opening",
+                    "Transfer archived reply", "Destination archived tail"), after.currentMessages.map { it.toText().trim() })
+                val copied = after.currentMessages[3]
+                assertNotEquals(archivedReply.id, copied.id)
+                assertNotEquals(cachedResult.toolCallId, copied.getTools().single().toolCallId)
+                assertEquals(cachedResult.output, copied.getTools().single().output)
+                assertTrue(copied.contextState.manualToolExecution)
+                assertEquals(archivedReply.id.toString(), copied.contextState.sources.single().messageId)
+                assertEquals(sourceBefore, repo.getConversationById(source.id))
+                assertEquals(sourceTree, repo.getConversationTree(source.id))
+
+                scenario?.close()
+                scenario = ActivityScenario.launch(conversationIntent(instrumentation.targetContext, target.id.toString()))
+                waitFor { findText("Transfer destination fixture") != null && findText("Destination archived tail") != null }
+                assertEquals(after.currentMessages, service.getConversation(target.id)!!.currentMessages)
+                assertTrue(service.contextRequestStore.observe(target.id).first().isEmpty())
+                assertTrue(service.contextRequestStore.observe(source.id).first().isEmpty())
+                assertEquals(null, withContext(Dispatchers.IO) { server.bodies.poll(1, TimeUnit.SECONDS) })
+            } finally {
+                settings.update { it.copy(providers = it.providers.filterNot { entry -> entry.id == provider.id }) }
+            }
+        }
+    }
+
+    @Test fun copiedToolBatchReplaysWhenSendingFromTheReopenedTarget() = runBlocking {
+        val previous = settings.awaitLoaded()
+        val replyText = "Synthetic replay reply"
+        val mockReply = """{"id":"resp_fixture","model":"responses-replay-fixture","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"$replyText","annotations":[]}]}]}"""
+        LoopbackProvider(mockReply).use { server ->
+            val model = Model(modelId = "responses-replay-fixture", abilities = listOf(ModelAbility.TOOL))
+            val provider = ProviderSetting.OpenAI(name = "Responses replay loopback", baseUrl = server.baseUrl,
+                apiKey = "fixture", useResponseApi = true, models = listOf(model))
+            val assistant = Assistant(name = "Responses replay fixture", chatModelId = model.id, streamOutput = false,
+                enableMemory = true, autoConsolidateMemory = false, localTools = emptyList())
+            val repo = GlobalContext.get().get<ConversationRepository>()
+            val memory = GlobalContext.get().get<MemoryRepository>()
+            extraAssistants += assistant.id
+            settings.update { it.copy(providers = it.providers + provider, assistants = it.assistants + assistant,
+                enableAutoTitle = false, enableSuggestion = false, enableAutoCompress = false) }
+            try {
+                val batch = Uuid.random()
+                val tools = listOf("alpha", "beta").map { key ->
+                    UIMessagePart.Tool("call_fixture_$key", "memory_write",
+                        """{"path":"/topics/replay-$key.md","content":"Synthetic $key","if_version":"new"}""",
+                        output = listOf(UIMessagePart.Text("""{"saved":"$key"}""")),
+                        startedAt = Instant.parse("2026-01-01T00:00:00Z"),
+                        finishedAt = Instant.parse("2026-01-01T00:00:01Z"), toolBatchId = batch)
+                }
+                val beforeTools = "Transfer archived reply"
+                val afterTools = "Transfer after the tools"
+                val omitted = "Source archived but unselected"
+                val archivedReply = UIMessage(role = MessageRole.ASSISTANT,
+                    parts = listOf(UIMessagePart.Text(beforeTools)) + tools + UIMessagePart.Text(afterTools))
+                val (source, target) = seedBranchCopy(assistant.id, archivedReply, UIMessage.assistant(omitted))
+                val sourceBranch = repo.getConversationTree(source.id).branches.single { !it.active }
+                val sourceHistory = repo.getBranchConversation(source.id, sourceBranch.id)!!.currentMessages
+                val targetBranch = repo.getConversationTree(target.id).branches.single { !it.active }
+                assertTrue(memory.getFiles(assistant.memoryId).isEmpty())
+
+                openBranchCopyPreview(source, target)
+                click("复制并打开目标")
+                waitFor { findText(target.title) != null && findText("上下文工作台") == null }
+                scenario?.close()
+                scenario = ActivityScenario.launch(conversationIntent(instrumentation.targetContext, target.id.toString()))
+                waitFor { findText(target.title) != null && findText("Destination archived tail") != null }
+                assertEquals(targetBranch.id, repo.getConversationTree(target.id).branches.single { it.active }.id)
+                val copied = repo.getConversationById(target.id)!!.currentMessages[3]
+                val copiedTools = copied.getTools()
+                val copiedIds = copiedTools.map { it.toolCallId }
+                assertEquals(2, copiedIds.size)
+                assertEquals(2, copiedIds.toSet().size)
+                assertTrue(copiedIds.none { it.isBlank() || it in tools.map { tool -> tool.toolCallId } })
+                assertEquals(listOf(batch, batch), copiedTools.map { it.toolBatchId })
+                assertTrue(server.bodies.isEmpty())
+
+                val followUp = "Continue with both historical results."
+                val targetBody = sendReplayFollowUp(target.id, followUp, replyText, server)
+                assertEquals(copiedTools, repo.getConversationById(target.id)!!.currentMessages.single { it.id == copied.id }.getTools())
+                assertTrue("The copied tools must never write their two files", memory.getFiles(assistant.memoryId).isEmpty())
+
+                scenario?.close()
+                assertEquals(sourceHistory, service.switchConversationBranch(source.id, sourceBranch.id).currentMessages)
+                scenario = ActivityScenario.launch(conversationIntent(instrumentation.targetContext, source.id.toString()))
+                waitFor { findText(source.title) != null && findText(beforeTools) != null }
+                val sourceBody = sendReplayFollowUp(source.id, followUp, replyText, server)
+                assertEquals(sourceHistory, repo.getConversationById(source.id)!!.currentMessages.take(sourceHistory.size))
+                assertTrue("The unedited tools must never write their two files", memory.getFiles(assistant.memoryId).isEmpty())
+                assertNull(withContext(Dispatchers.IO) { server.bodies.poll(1, TimeUnit.SECONDS) })
+                assertTrue(server.requestLines.isEmpty())
+
+                fun message(role: String, text: String) = buildJsonObject { put("role", role); put("content", text) }
+                fun assistantReplay(ids: List<String>): List<JsonObject> = buildList {
+                    add(message("assistant", beforeTools))
+                    tools.zip(ids).forEach { (tool, id) ->
+                        add(buildJsonObject {
+                            put("type", "function_call"); put("call_id", id)
+                            put("name", tool.toolName); put("arguments", tool.input)
+                        })
+                    }
+                    tools.zip(ids).forEach { (tool, id) ->
+                        add(buildJsonObject {
+                            put("type", "function_call_output"); put("call_id", id)
+                            put("output", (tool.output.single() as UIMessagePart.Text).text)
+                        })
+                    }
+                    add(message("assistant", afterTools))
+                }
+                assertEquals(JsonArray(listOf(message("user", "Transfer source opening"), message("assistant", omitted)) +
+                    assistantReplay(tools.map { it.toolCallId }) + message("user", followUp)), sourceBody["input"])
+                assertEquals(JsonArray(listOf(message("user", "Destination shared opening"),
+                    message("assistant", "Destination archived anchor"), message("user", "Transfer source opening")) +
+                    assistantReplay(copiedIds) + listOf(message("user", "Destination archived tail"), message("user", followUp))),
+                    targetBody["input"])
+                for (body in listOf(targetBody, sourceBody)) {
+                    assertNull(body["previous_response_id"])
+                    assertNull(body["reasoning"])
+                    assertNull(body["include"])
+                    assertTrue(body.getValue("tools").jsonArray.any { it.jsonObject["name"]?.jsonPrimitive?.content == "memory_write" })
+                    assertEquals(model.modelId, body.getValue("model").jsonPrimitive.content)
+                }
+                assertEquals(sourceBody["tools"], targetBody["tools"])
+
+                val receipt = buildJsonObject {
+                    put("request_line", "POST /v1/responses HTTP/1.1")
+                    put("source_requests", 1)
+                    put("target_requests", 1)
+                    put("memory_files_created", 0)
+                    put("mock_reply", replyText)
+                    put("source_body", sourceBody)
+                    put("target_body", targetBody)
+                }
+                File(instrumentation.targetContext.getExternalFilesDir(null), "responses-cross-branch-receipt.json")
+                    .writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), receipt))
+            } finally {
+                memory.deleteFilesOfAssistant(assistant.memoryId)
+                settings.update { it.copy(providers = it.providers.filterNot { entry -> entry.id == provider.id },
+                    assistantId = previous.assistantId, enableAutoTitle = previous.enableAutoTitle,
+                    enableSuggestion = previous.enableSuggestion, enableAutoCompress = previous.enableAutoCompress) }
+            }
+        }
+    }
+
+    private suspend fun sendReplayFollowUp(id: Uuid, text: String, replyText: String, server: LoopbackProvider): JsonObject {
+        setText("", text)
+        click(instrumentation.targetContext.getString(R.string.send))
+        val body = checkNotNull(withContext(Dispatchers.IO) { server.bodies.poll(15, TimeUnit.SECONDS) }) {
+            "The chat composer did not send a Responses request"
+        }
+        assertEquals("POST /v1/responses HTTP/1.1", server.requestLines.poll())
+        waitFor { findText(replyText) != null }
+        val completed = withTimeout(10_000) {
+            service.contextRequestStore.observe(id).first { records -> records.any { it.generationStatus != "running" } }
+        }.single()
+        assertEquals("openai_responses", completed.protocol)
+        assertEquals("completed", completed.generationStatus)
+        assertEquals(200, completed.responseCode)
+        return Json.parseToJsonElement(body).jsonObject
+    }
+
+    @Test fun reopenedTargetStreamsCopiedToolBatchAndCompletesOnce() = runBlocking {
+        val previous = settings.awaitLoaded()
+        val model = Model(modelId = "responses-stream-fixture", abilities = listOf(ModelAbility.TOOL))
+        val first = "Fixture first."
+        val secondWord = "second."
+        val second = " Fixture $secondWord"
+        val full = first + second
+        val firstFrame = responseTextDelta(first).toByteArray(Charsets.UTF_8)
+        val finishResponse = CountDownLatch(1)
+        LoopbackProvider(responseTextDelta(first) + responseTextDelta(second) + responseCompleted(full, model.modelId),
+            stream = true, writeBody = { output, body ->
+                output.write(firstFrame)
+                output.flush()
+                if (finishResponse.await(25, TimeUnit.SECONDS)) {
+                    output.write(body, firstFrame.size, body.size - firstFrame.size)
+                }
+            }).use { server ->
+            val provider = ProviderSetting.OpenAI(name = "Responses SSE loopback", baseUrl = server.baseUrl,
+                apiKey = "fixture", useResponseApi = true, models = listOf(model))
+            val assistant = Assistant(name = "Responses SSE fixture", chatModelId = model.id, streamOutput = true,
+                enableMemory = true, autoConsolidateMemory = false, localTools = emptyList())
+            val repo = GlobalContext.get().get<ConversationRepository>()
+            val memory = GlobalContext.get().get<MemoryRepository>()
+            val requestStore = service.contextRequestStore
+            extraAssistants += assistant.id
+            settings.update { it.copy(providers = it.providers + provider, assistants = it.assistants + assistant,
+                enableAutoTitle = false, enableSuggestion = false, enableAutoCompress = false) }
+            try {
+                val batch = Uuid.random()
+                val tools = listOf("alpha", "beta").map { key ->
+                    UIMessagePart.Tool("call_stream_$key", "memory_write",
+                        """{"path":"/topics/stream-$key.md","content":"Synthetic $key","if_version":"new"}""",
+                        output = listOf(UIMessagePart.Text("""{"saved":"$key"}""")), toolBatchId = batch)
+                }
+                val reply = UIMessage(role = MessageRole.ASSISTANT,
+                    parts = listOf(UIMessagePart.Text("Transfer archived reply")) + tools + UIMessagePart.Text("Transfer after the tools"))
+                val fixtureSuffix = " " + Uuid.random().toString().take(6)
+                val (source, target) = seedBranchCopy(assistant.id, reply, UIMessage.assistant("Unselected source item"), fixtureSuffix)
+                val sourceBefore = repo.getConversationById(source.id)
+                val sourceTree = repo.getConversationTree(source.id)
+                val targetTree = repo.getConversationTree(target.id)
+                val sibling = targetTree.branches.single { it.active }.id
+                val selected = targetTree.branches.single { !it.active }.id
+                val siblingBefore = repo.getBranchConversation(target.id, sibling)!!.messageNodes
+                assertTrue(memory.getFiles(assistant.memoryId).isEmpty())
+
+                openBranchCopyPreview(source, target)
+                click("复制并打开目标")
+                waitFor { findText(target.title) != null && findText("Destination archived tail") != null }
+                reopenReplayTarget(target)
+                val targetBefore = repo.getConversationById(target.id)!!.messageNodes
+                val copied = targetBefore[3].currentMessage.getTools()
+                val ids = copied.map { it.toolCallId }
+                assertEquals(2, ids.size)
+                assertEquals(2, ids.toSet().size)
+                assertTrue(ids.none { it.isBlank() || it in tools.map { tool -> tool.toolCallId } })
+                assertEquals(listOf(batch, batch), copied.map { it.toolBatchId })
+                assertTrue(server.bodies.isEmpty())
+
+                val endings = Channel<AppEvent.ChatGenerationEnded>(Channel.UNLIMITED)
+                val watch = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                    GlobalContext.get().get<AppEventBus>().events.collect { event ->
+                        if (event is AppEvent.ChatGenerationEnded && event.conversationId == target.id) endings.send(event)
+                    }
+                }
+                try {
+                    val followUp = "Use the saved tool results."
+                    setText("", followUp)
+                    click(instrumentation.targetContext.getString(R.string.send), waitForIdle = false)
+                    val body = receiveResponsesRequest(server)
+                    assertStreamReplayInput(body, tools, ids, followUp)
+
+                    waitFor(waitForIdle = false) { findText(first, substring = true) != null }
+                    assertNull(findText(secondWord, substring = true))
+                    assertEquals("running", requestStore.observe(target.id).first().single().generationStatus)
+                    assertNull(endings.tryReceive().getOrNull())
+                    screenshot("responses-stream-first-visible.png", waitForIdle = false)
+                    finishResponse.countDown()
+                    val ended = withTimeout(10_000) { endings.receive() }
+                    assertEquals(full, ended.contentPreview)
+                    withTimeout(10_000) { service.getGenerationJobStateFlow(target.id).first { it == null } }
+                    val completed = requestStore.observe(target.id).first().single()
+                    assertEquals("completed", completed.generationStatus)
+                    assertEquals("openai_responses", completed.protocol)
+                    assertEquals(200, completed.responseCode)
+
+                    val after = repo.getConversationById(target.id)!!.messageNodes
+                    assertEquals(targetBefore, after.dropLast(2))
+                    assertEquals(followUp, after[after.lastIndex - 1].currentMessage.toText())
+                    val result = after.last().currentMessage
+                    assertEquals(full, result.toText())
+                    assertEquals(result.id.toString(), completed.responseMessageId)
+                    val archived = JsonInstant.decodeFromString<UIMessage>(requestStore.response(completed.runId))
+                    assertEquals(result.id, archived.id)
+                    assertEquals(full, archived.toText())
+                    reopenReplayTarget(target, followUp)
+                    assertEquals(after, service.getConversation(target.id)!!.messageNodes)
+                    screenshot("responses-stream-reopened.png")
+                    assertEquals(selected, repo.getConversationTree(target.id).branches.single { it.active }.id)
+                    assertEquals(siblingBefore, repo.getBranchConversation(target.id, sibling)!!.messageNodes)
+                    assertEquals(sourceBefore, repo.getConversationById(source.id))
+                    assertEquals(sourceTree, repo.getConversationTree(source.id))
+                    assertTrue(memory.getFiles(assistant.memoryId).isEmpty())
+                    assertNull(withContext(Dispatchers.IO) { server.bodies.poll(1, TimeUnit.SECONDS) })
+                    assertNull(withTimeoutOrNull(500) { endings.receive() })
+
+                    val receipt = buildJsonObject {
+                        put("request_line", "POST /v1/responses HTTP/1.1")
+                        put("target_requests", 1)
+                        put("visible_before_completion", first)
+                        put("completion_events", 1)
+                        put("completed_archives", 1)
+                        put("persisted_reply", full)
+                        put("memory_files_created", 0)
+                        put("source_and_sibling_unchanged", true)
+                        put("request", body)
+                    }
+                    File(instrumentation.targetContext.getExternalFilesDir(null), "responses-stream-cross-branch-receipt.json")
+                        .writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), receipt))
+                } finally {
+                    watch.cancel()
+                }
+            } finally {
+                finishResponse.countDown()
+                memory.deleteFilesOfAssistant(assistant.memoryId)
+                settings.update { it.copy(providers = it.providers.filterNot { entry -> entry.id == provider.id },
+                    assistantId = previous.assistantId, enableAutoTitle = previous.enableAutoTitle,
+                    enableSuggestion = previous.enableSuggestion, enableAutoCompress = previous.enableAutoCompress) }
+            }
+        }
+    }
+
+    private fun responseTextDelta(text: String): String {
+        val payload = buildJsonObject {
+            put("type", "response.output_text.delta")
+            put("item_id", "msg_fixture")
+            put("output_index", 0)
+            put("content_index", 0)
+            put("delta", text)
+        }
+        return "event: response.output_text.delta\ndata: $payload\n\n"
+    }
+
+    private fun responseCompleted(text: String, model: String): String {
+        val payload = """{"type":"response.completed","response":{"id":"resp_fixture","model":"$model","status":"completed","output":[{"type":"message","id":"msg_fixture","role":"assistant","content":[{"type":"output_text","text":"$text","annotations":[]}]}]}}"""
+        return "event: response.completed\ndata: $payload\n\n"
+    }
+
+    private fun reopenReplayTarget(target: Conversation, visibleText: String = "Destination archived tail") {
+        scenario?.close()
+        scenario = ActivityScenario.launch(conversationIntent(instrumentation.targetContext, target.id.toString()))
+        waitFor { findText(target.title) != null && findText(visibleText, substring = true) != null }
+    }
+
+    private suspend fun receiveResponsesRequest(server: LoopbackProvider): JsonObject {
+        val body = checkNotNull(withContext(Dispatchers.IO) { server.bodies.poll(15, TimeUnit.SECONDS) }) {
+            "The chat composer did not send a Responses request"
+        }
+        assertEquals("POST /v1/responses HTTP/1.1", server.requestLines.poll())
+        return Json.parseToJsonElement(body).jsonObject
+    }
+
+    private fun assertStreamReplayInput(body: JsonObject, tools: List<UIMessagePart.Tool>, ids: List<String>, followUp: String) {
+        assertEquals("true", body.getValue("stream").jsonPrimitive.content)
+        assertNull(body["previous_response_id"])
+        assertTrue(body.getValue("tools").jsonArray.any { it.jsonObject["name"]?.jsonPrimitive?.content == "memory_write" })
+        fun message(role: String, text: String) = buildJsonObject {
+            put("role", role)
+            put("content", text)
+        }
+        val expected = buildList {
+            add(message("user", "Destination shared opening"))
+            add(message("assistant", "Destination archived anchor"))
+            add(message("user", "Transfer source opening"))
+            add(message("assistant", "Transfer archived reply"))
+            tools.zip(ids).forEach { (tool, id) ->
+                add(buildJsonObject {
+                    put("type", "function_call")
+                    put("call_id", id)
+                    put("name", tool.toolName)
+                    put("arguments", tool.input)
+                })
+            }
+            tools.zip(ids).forEach { (tool, id) ->
+                add(buildJsonObject {
+                    put("type", "function_call_output")
+                    put("call_id", id)
+                    put("output", (tool.output.single() as UIMessagePart.Text).text)
+                })
+            }
+            add(message("assistant", "Transfer after the tools"))
+            add(message("user", "Destination archived tail"))
+            add(message("user", followUp))
+        }
+        assertEquals(JsonArray(expected), body["input"])
+    }
+
+    private suspend fun seedBranchCopy(
+        assistantId: Uuid,
+        archivedReply: UIMessage,
+        omitted: UIMessage? = null,
+        titleSuffix: String = "",
+    ): Pair<Conversation, Conversation> {
+        val prompt = UIMessage.user("Transfer source opening")
+        val source = extraConversation("Transfer source fixture$titleSuffix", assistantId, listOfNotNull(prompt, omitted, archivedReply))
+        service.createConversationBranch(source.id, prompt.id)
+        service.insertContextMessages(source.id, ContextInsertionPosition.End, listOf(UIMessage.assistant("Transfer active source")))
+
+        val start = UIMessage.user("Destination shared opening")
+        val target = extraConversation("Transfer destination fixture$titleSuffix", assistantId, listOf(start,
+            UIMessage.assistant("Destination archived anchor"), UIMessage.user("Destination archived tail")))
+        service.addConversationReference(target.id)
+        service.createConversationBranch(target.id, start.id)
+        service.insertContextMessages(target.id, ContextInsertionPosition.End, listOf(UIMessage.assistant("Destination active reply")))
+        return source to target
+    }
+
+    private fun openBranchCopyPreview(source: Conversation, target: Conversation) {
+        scenario = ActivityScenario.launch(conversationIntent(instrumentation.targetContext, source.id.toString()))
+        waitFor { findText(source.title) != null }
+        openMessageMenu("Transfer active source")
+        click("上下文工作台 / Inspector")
+        click("跨会话")
+        click(instrumentation.targetContext.getString(R.string.chat_branch_tree_source))
+        click("Transfer archived reply", substring = true)
+        waitFor { findText("选择来源消息") != null }
+        click("Transfer source opening")
+        click("Transfer archived reply", substring = true)
+        click("使用 2 条")
+
+        click("查找目标会话")
+        setText("", target.title.removePrefix("Transfer "))
+        click(target.title)
+        click("选择目标分支")
+        click("Destination archived tail")
         waitFor { findText("会话结尾") != null }
-        click("会话结尾"); waitFor { findText("选择插入位置") != null }
-        setText("", "Anchor two"); click("插在第 2 条之前")
-        click("复制并打开目标"); waitFor { copied.size == 1 }
-        assertEquals(target.id, destination)
-        assertEquals(listOf("Anchor one", "Outbound selected message", "Anchor two"), service.getConversation(target.id)!!.currentMessages.map { it.toText() })
-        assertEquals(source.currentMessages, service.getConversation(conversationId)!!.currentMessages)
-        assertTrue(service.contextRequestStore.observe(target.id).first().isEmpty())
+        click("会话结尾")
+        waitFor { findText("选择插入位置") != null }
+        setText("", "Destination archived anchor")
+        click("插在第 2 条之后")
+        click("预览复制")
+        waitFor { findText("预览跨会话复制") != null }
     }
 
     private fun findNode(node: AccessibilityNodeInfo?, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -317,36 +996,65 @@ class ContextWorkbenchUiTest {
         val value = it.text?.toString() ?: it.contentDescription?.toString().orEmpty()
         if (substring) value.contains(text) else value == text
     }
-    private fun waitFor(condition: () -> Boolean) {
+    private fun waitFor(waitForIdle: Boolean = true, condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (!condition()) {
-            if (SystemClock.uptimeMillis() >= deadline) { screenshot("context-v2-ui-failure.png"); error("UI condition timed out") }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                screenshot("context-v2-ui-failure.png", waitForIdle)
+                error("UI condition timed out")
+            }
             SystemClock.sleep(50)
         }
-        instrumentation.waitForIdleSync()
+        if (waitForIdle) instrumentation.waitForIdleSync()
     }
     private fun setText(before: String, after: String) {
         var node: AccessibilityNodeInfo? = null
-        for (attempt in 0..8) {
-            node = findNode(instrumentation.uiAutomation.rootInActiveWindow) { it.isEditable && it.text?.toString().orEmpty() == before }
-            if (node != null) break
-            findNode(instrumentation.uiAutomation.rootInActiveWindow) { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            SystemClock.sleep(100)
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (node == null && SystemClock.uptimeMillis() < deadline) {
+            val root = instrumentation.uiAutomation.rootInActiveWindow
+            node = findNode(root) {
+                val visible = it.text?.toString().orEmpty()
+                it.isEditable && (visible == before || (before.isEmpty() && it.isShowingHintText))
+            }
+            if (node == null) {
+                findNode(root) { it.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                SystemClock.sleep(100)
+            }
         }
         if (node == null) screenshot("context-v4-ui-failure.png")
         assertNotNull("Editable field '$before' was not found", node)
         assertTrue(node!!.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, after) }))
         instrumentation.waitForIdleSync()
     }
-    private fun click(text: String, substring: Boolean = false) {
-        waitFor { findText(text, substring) != null }
-        var node = checkNotNull(findText(text, substring))
-        while (!node.isClickable && node.parent != null) node = node.parent
-        check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not click $text" }
-        instrumentation.waitForIdleSync()
+    private fun openMessageMenu(message: String) {
+        waitFor { findText(message, substring = true) != null }
+        val bounds = Rect()
+        checkNotNull(findText(message, substring = true)).getBoundsInScreen(bounds)
+        val description = instrumentation.targetContext.getString(R.string.more_options)
+        fun findAction() = findNode(instrumentation.uiAutomation.rootInActiveWindow) {
+            if (it.contentDescription?.toString() != description || !it.isVisibleToUser) {
+                false
+            } else {
+                val button = Rect()
+                it.getBoundsInScreen(button)
+                button.centerY() >= bounds.centerY()
+            }
+        }
+        waitFor { findAction() != null }
+        var action = checkNotNull(findAction())
+        while (!action.isClickable && action.parent != null) action = action.parent
+        assertTrue(action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
-    private fun screenshot(name: String) {
-        instrumentation.waitForIdleSync(); SystemClock.sleep(500)
+    private fun click(text: String, substring: Boolean = false, waitForIdle: Boolean = true) {
+        waitFor(waitForIdle) {
+            var node = findText(text, substring) ?: return@waitFor false
+            while (!node.isClickable && node.parent != null) node = node.parent
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+    }
+    private fun screenshot(name: String, waitForIdle: Boolean = true) {
+        if (waitForIdle) instrumentation.waitForIdleSync()
+        SystemClock.sleep(500)
         val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
         File(instrumentation.targetContext.getExternalFilesDir(null), name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()

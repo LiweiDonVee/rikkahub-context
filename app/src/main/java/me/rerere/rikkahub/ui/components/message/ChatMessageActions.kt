@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -48,6 +50,7 @@ import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Edit01
 import me.rerere.hugeicons.stroke.FavouriteCircle
 import me.rerere.hugeicons.stroke.GitFork
+import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Refresh03
 import me.rerere.hugeicons.stroke.Share04
@@ -265,6 +268,7 @@ fun ChatMessageActionsSheet(
     onInsertContext: ((Boolean) -> Unit)? = null,
     onShare: () -> Unit,
     onFork: () -> Unit,
+    onForkConversation: (() -> Unit)? = null,
     onSelectAndCopy: () -> Unit,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
@@ -280,6 +284,10 @@ fun ChatMessageActionsSheet(
             .any { it.text.isNotBlank() }
         val actions = buildList {
             if (onContext != null) add(MessageSheetAction(HugeIcons.WebDesign01, "上下文工作台 / Inspector", onClick = onContext))
+            add(MessageSheetAction(HugeIcons.GitFork, stringResource(R.string.chat_branch_create_here), onClick = onFork))
+            onForkConversation?.let {
+                add(MessageSheetAction(HugeIcons.MessageAdd01, stringResource(R.string.chat_branch_create_conversation), onClick = it))
+            }
             if (onInsertContext != null) {
                 add(MessageSheetAction(HugeIcons.Add01, "在此之前插入上下文", onClick = { onInsertContext(true) }))
                 add(MessageSheetAction(HugeIcons.Add01, "在此之后插入上下文", onClick = { onInsertContext(false) }))
@@ -290,7 +298,6 @@ fun ChatMessageActionsSheet(
             }
             add(MessageSheetAction(HugeIcons.Edit01, stringResource(R.string.edit), onClick = onEdit))
             add(MessageSheetAction(HugeIcons.Share04, stringResource(R.string.share), onClick = onShare))
-            add(MessageSheetAction(HugeIcons.GitFork, stringResource(R.string.create_fork), onClick = onFork))
             if (onToggleFavorite != null) {
                 add(
                     MessageSheetAction(
@@ -309,6 +316,7 @@ fun ChatMessageActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

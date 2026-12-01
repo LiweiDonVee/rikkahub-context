@@ -8,6 +8,7 @@ import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.ContextRequestBodyEntity
 import me.rerere.rikkahub.data.db.entity.ContextRequestEntity
+import me.rerere.rikkahub.data.db.entity.ContextRequestSummary
 import me.rerere.rikkahub.data.db.entity.ContextResponseBodyEntity
 
 @Dao
@@ -21,6 +22,16 @@ abstract class ContextRequestDAO {
 
     @Query("SELECT * FROM context_request WHERE id = :id")
     abstract suspend fun get(id: String): ContextRequestEntity?
+
+    @Query(
+        """SELECT id, run_id, response_message_id, protocol, model, created_at,
+            transport_status, generation_status, attempts, response_code, failure_type
+            FROM context_request WHERE conversation_id = :conversationId AND response_message_id IN (:responseIds)"""
+    )
+    internal abstract suspend fun summaries(
+        conversationId: String,
+        responseIds: List<String>,
+    ): List<ContextRequestSummary>
 
     @Query("SELECT content FROM context_request_body WHERE request_id = :id ORDER BY chunk_index")
     abstract suspend fun bodyChunks(id: String): List<String>

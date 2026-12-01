@@ -34,6 +34,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.Closeable
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.LinkedBlockingQueue
@@ -233,10 +234,16 @@ class ContextWireIntegrationTest {
     }
 }
 
-internal class LoopbackProvider(@Volatile var response: String, private val stream: Boolean = false, @Volatile var responseCode: Int = 200) : Closeable {
+internal class LoopbackProvider(
+    @Volatile var response: String,
+    private val stream: Boolean = false,
+    @Volatile var responseCode: Int = 200,
+    private val writeBody: (OutputStream, ByteArray) -> Unit = { output, body -> output.write(body) },
+) : Closeable {
     private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
     val baseUrl = "http://127.0.0.1:${socket.localPort}/v1"
     val bodies = LinkedBlockingQueue<String>()
+    val requestLines = LinkedBlockingQueue<String>()
     private val worker = thread(name = "context-provider-fixture", isDaemon = true) {
         try {
             while (!socket.isClosed) socket.accept().use { client ->
@@ -256,10 +263,15 @@ internal class LoopbackProvider(@Volatile var response: String, private val stre
                     check(count > 0)
                     offset += count
                 }
+                requestLines.put(header.lineSequence().first())
                 bodies.put(bytes.toString(Charsets.UTF_8))
                 val reply = response.toByteArray(Charsets.UTF_8)
                 val headers = "HTTP/1.1 $responseCode ${if (responseCode < 400) "OK" else "Provider rejected request"}\r\nContent-Type: ${if (stream) "text/event-stream" else "application/json"}\r\nContent-Length: ${reply.size}\r\nConnection: close\r\n\r\n"
-                client.getOutputStream().apply { write(headers.toByteArray(Charsets.US_ASCII)); write(reply); flush() }
+                client.getOutputStream().apply {
+                    write(headers.toByteArray(Charsets.US_ASCII))
+                    writeBody(this, reply)
+                    flush()
+                }
             }
         } catch (e: java.net.SocketException) { if (!socket.isClosed) throw e }
     }

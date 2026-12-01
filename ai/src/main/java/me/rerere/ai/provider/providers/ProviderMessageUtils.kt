@@ -1,11 +1,12 @@
 package me.rerere.ai.provider.providers
 
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toolStepIndices
 
 /**
  * 消息 parts 按工具边界分组的结果
  * - Content: 普通内容（Text、Image、Reasoning 等）
- * - Tools: 连续的已执行工具
+ * - Tools: 同一次模型请求中的已执行工具，旧消息使用连续的工具
  */
 internal sealed class PartGroup {
     data class Content(val parts: List<UIMessagePart>) : PartGroup()
@@ -42,14 +43,34 @@ internal fun groupPartsByToolBoundary(parts: List<UIMessagePart>): List<PartGrou
         }
     }
 
-    for (part in parts) {
+    var index = 0
+    while (index < parts.size) {
+        val part = parts[index]
         if (part is UIMessagePart.Tool && part.isExecuted) {
-            flushContent()
-            currentTools.add(part)
+            if (part.toolBatchId == null) {
+                flushContent()
+                currentTools.add(part)
+            } else {
+                flushTools()
+                val end = parts.toolStepIndices(index).last()
+                for (i in index..end) {
+                    val member = parts[i]
+                    if (member is UIMessagePart.Tool && member.isExecuted) {
+                        currentTools.add(member)
+                    } else {
+                        currentContent.add(member)
+                    }
+                }
+                // Interleaved response content belongs to the same assistant step.
+                flushContent()
+                flushTools()
+                index = end
+            }
         } else {
             flushTools()
             currentContent.add(part)
         }
+        index++
     }
 
     flushContent()

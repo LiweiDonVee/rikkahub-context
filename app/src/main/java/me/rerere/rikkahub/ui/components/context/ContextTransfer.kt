@@ -45,7 +45,7 @@ private fun contextMessageText(message: UIMessage): String = message.parts.joinT
     when (part) {
         is UIMessagePart.Text -> part.text
         is UIMessagePart.Reasoning -> "思考：${part.reasoning}"
-        is UIMessagePart.Tool -> "${part.toolName} ${part.input} ${part.output.joinToString { output -> if (output is UIMessagePart.Text) output.text else contextPartLabel(output) }}"
+        is UIMessagePart.Tool -> "工具 ${part.toolName} · 参数 ${part.input} · 结果 ${part.output.joinToString { output -> if (output is UIMessagePart.Text) output.text else contextPartLabel(output) }}"
         is UIMessagePart.Document -> part.fileName
         else -> contextPartLabel(part)
     }
@@ -181,6 +181,13 @@ private fun ContextMessagePicker(conversation: Conversation, selected: Set<Uuid>
     }
 }
 
+private data class TransferPath(val conversation: Conversation, val branchId: String?, val number: Int?) {
+    @Composable
+    fun label() = number?.let { stringResource(R.string.chat_branch_tree_path, it) } ?: "当前路径"
+}
+
+private data class TransferPreview(val target: TransferPath, val position: ContextInsertionPosition, val content: ContextCopyContent)
+
 /** The same controls support copying out of a source and importing into a fixed target position. */
 @Composable
 fun ContextTransferPanel(fixedSource: Conversation? = null, fixedTarget: Conversation? = null, initialMessageId: Uuid? = null,
@@ -189,91 +196,172 @@ fun ContextTransferPanel(fixedSource: Conversation? = null, fixedTarget: Convers
     val service: ChatService = koinInject()
     val repository: ConversationRepository = koinInject()
     val scope = rememberCoroutineScope()
-    var chosenSource by remember { mutableStateOf<Conversation?>(null) }
-    var chosenTarget by remember { mutableStateOf<Conversation?>(null) }
-    val source = fixedSource ?: chosenSource
-    val target = fixedTarget ?: chosenTarget
-    var selected by remember(fixedSource?.id) { mutableStateOf(setOfNotNull(initialMessageId)) }
+    var chosenSource by remember(fixedSource?.id) { mutableStateOf<TransferPath?>(null) }
+    var chosenTarget by remember(fixedTarget?.id) { mutableStateOf<TransferPath?>(null) }
+    val source = chosenSource?.conversation ?: fixedSource
+    val target = chosenTarget?.conversation ?: fixedTarget
+    var selected by remember(fixedSource?.id, initialMessageId) { mutableStateOf(setOfNotNull(initialMessageId)) }
     var position by remember(fixedTarget?.id) { mutableStateOf(initialPosition) }
-    var sourceBranchId by remember { mutableStateOf<String?>(null) }
     var picker by remember { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf("original") }
     var modeMenu by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    fun load(conversation: Conversation, isSource: Boolean) {
-        picker = null
+    var preview by remember { mutableStateOf<TransferPreview?>(null) }
+
+    suspend fun readPath(id: Uuid, branchId: String?): TransferPath {
+        val tree = repository.getConversationTree(id)
+        val branch = if (branchId == null) tree.branches.firstOrNull { it.active }
+        else checkNotNull(tree.branches.firstOrNull { it.id == branchId }) { "所选分支已删除" }
+        val conversation = if (branch == null) service.getConversation(id) else repository.getBranchConversation(id, branch.id)
+        return TransferPath(checkNotNull(conversation) { "会话已删除" }, branch?.id, branch?.let { tree.branches.indexOf(it) + 1 })
+    }
+
+    fun perform(action: suspend () -> Unit) {
+        if (working) return
+        working = true
+        error = null
         scope.launch {
-            working = true; error = null
             try {
-                val full = service.getConversation(conversation.id) ?: error("会话已删除")
-                if (isSource) { chosenSource = full; sourceBranchId = null; selected = emptySet(); picker = "messages" }
-                else { chosenTarget = full; position = ContextInsertionPosition.End }
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message }
-            finally { working = false }
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "复制失败"
+            } finally {
+                working = false
+            }
         }
     }
+
+    fun load(id: Uuid, isSource: Boolean, branchId: String? = null) {
+        perform {
+            picker = null
+            val path = readPath(id, branchId)
+            if (isSource) {
+                chosenSource = path
+                selected = emptySet()
+                picker = "messages"
+            } else {
+                if (chosenTarget?.conversation?.id != id || chosenTarget?.branchId != path.branchId) {
+                    position = ContextInsertionPosition.End
+                }
+                chosenTarget = path
+            }
+        }
+    }
+
+    suspend fun save(draft: TransferPreview) {
+        val id = draft.target.conversation.id
+        val nodes = service.saveContextCopy(id, draft.target.branchId, draft.position, draft.content)
+        preview = null
+        onDone(id, nodes)
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         CardGroup {
             if (fixedSource == null) item(onClick = { picker = "source" }, leadingContent = { CardGroupIcon(HugeIcons.Search01) }, overlineContent = { Text("来源会话") }, headlineContent = { Text(source?.title?.ifBlank { "未命名会话" } ?: "查找来源会话") }, trailingContent = { Icon(HugeIcons.ArrowRight01, null) })
-            item(onClick = { if (source != null) picker = "messages" }, leadingContent = { CardGroupIcon(HugeIcons.Message01) }, headlineContent = { Text("选择消息") }, supportingContent = { Text("已选 ${selected.size} 条 · 支持搜索和非连续选择") }, trailingContent = { Icon(HugeIcons.ArrowRight01, null) })
-            if (fixedSource == null && source != null) item(
-                onClick = { picker = "branches" },
+            if (source != null) item(
+                onClick = { picker = "sourceBranch" },
                 leadingContent = { CardGroupIcon(HugeIcons.GitFork) },
                 headlineContent = { Text(stringResource(R.string.chat_branch_tree_source)) },
+                supportingContent = { Text(chosenSource?.label() ?: "当前路径") },
                 trailingContent = { Icon(HugeIcons.ArrowRight01, null) },
             )
+            item(onClick = { if (source != null) picker = "messages" }, leadingContent = { CardGroupIcon(HugeIcons.Message01) }, headlineContent = { Text("选择消息") }, supportingContent = { Text("已选 ${selected.size} 条 · 支持搜索和非连续选择") }, trailingContent = { Icon(HugeIcons.ArrowRight01, null) })
             if (fixedTarget == null) item(onClick = { picker = "target" }, leadingContent = { CardGroupIcon(HugeIcons.Search01) }, overlineContent = { Text("目标会话") }, headlineContent = { Text(target?.title?.ifBlank { "未命名会话" } ?: "查找目标会话") }, trailingContent = { Icon(HugeIcons.ArrowRight01, null) })
+            if (chosenTarget != null) item(
+                onClick = { picker = "targetBranch" },
+                leadingContent = { CardGroupIcon(HugeIcons.GitFork) },
+                headlineContent = { Text("选择目标分支") },
+                supportingContent = { Text(chosenTarget?.label() ?: "当前路径") },
+                trailingContent = { Icon(HugeIcons.ArrowRight01, null) },
+            )
             item(onClick = { if (target != null) picker = "position" }, leadingContent = { CardGroupIcon(HugeIcons.Add01) }, overlineContent = { Text("插入位置") }, headlineContent = { Text(target?.let { positionLabel(it, position) } ?: "先选择目标会话", maxLines = 3, overflow = TextOverflow.Ellipsis) }, trailingContent = { Icon(HugeIcons.ArrowRight01, null) })
         }
         Box {
             CardGroup { item(onClick = { modeMenu = true }, overlineContent = { Text("导入方式") }, headlineContent = { Text(when (mode) { "text" -> "转普通文本"; "merged" -> "合并为一条用户消息"; else -> "原样复制" }) }, trailingContent = { Icon(HugeIcons.ArrowDown01, null) }) }
             DropdownMenu(modeMenu, { modeMenu = false }) { listOf("original" to "原样复制", "text" to "转普通文本", "merged" to "合并为一条用户消息").forEach { (id, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { mode = id; modeMenu = false }) } }
         }
-        if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (working && preview == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (preview == null) error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Button(enabled = enabled && !working && source != null && target != null && selected.isNotEmpty(), onClick = {
-            scope.launch {
-                working = true; error = null
-                try { val nodes = service.copyContextMessages(source!!.id, selected, target!!.id, position, mode, sourceBranchId); onDone(target.id, nodes) }
-                catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "导入失败" }
-                finally { working = false }
+            perform {
+                val from = checkNotNull(source)
+                val to = checkNotNull(target)
+                require(from.id != to.id)
+                val path = chosenTarget ?: readPath(to.id, null)
+                val draft = TransferPreview(path, position, from.prepareContextCopy(selected, mode))
+                if (fixedTarget == null) preview = draft else save(draft)
             }
-        }) { Text(if (fixedTarget != null) "导入到此位置" else "复制并打开目标") }
+        }) { Text(if (fixedTarget != null) "导入到此位置" else "预览复制") }
     }
+
     when (picker) {
-        "source" -> fixedTarget?.let { ContextConversationPicker("选择来源会话", it.id, { picker = null }) { chosen -> load(chosen, true) } }
-        "target" -> source?.let { ContextConversationPicker("选择目标会话", it.id, { picker = null }) { chosen -> load(chosen, false) } }
-        "branches" -> source?.let { selectedSource ->
-            ConversationBranchSheet(
-                conversation = selectedSource,
-                title = stringResource(R.string.chat_branch_tree_source),
+        "source" -> fixedTarget?.let { ContextConversationPicker("选择来源会话", it.id, { picker = null }) { chosen -> load(chosen.id, true) } }
+        "target" -> source?.let { ContextConversationPicker("选择目标会话", it.id, { picker = null }) { chosen -> load(chosen.id, false) } }
+        "sourceBranch", "targetBranch" -> {
+            val choosingSource = picker == "sourceBranch"
+            val conversation = if (choosingSource) source else target
+            if (conversation != null) ConversationBranchSheet(
+                conversation = conversation,
+                title = if (choosingSource) stringResource(R.string.chat_branch_tree_source) else "选择目标分支",
                 onDismiss = { picker = null },
-                loadTree = { repository.getConversationTree(selectedSource.id) },
-                onSelect = { branchId, _ ->
-                    picker = null
-                    scope.launch {
-                        working = true
-                        error = null
-                        try {
-                            chosenSource = if (branchId == null) selectedSource else
-                                checkNotNull(repository.getBranchConversation(selectedSource.id, branchId))
-                            sourceBranchId = branchId
-                            selected = emptySet()
-                            picker = "messages"
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            error = e.message
-                        } finally {
-                            working = false
-                        }
-                    }
-                },
+                loadTree = { repository.getConversationTree(conversation.id) },
+                findMessages = { repository.searchConversationMessages(conversation.id, it) },
+                onSelect = { branchId, _ -> load(conversation.id, choosingSource, branchId) },
             )
         }
         "messages" -> source?.let { ContextMessagePicker(it, selected, { picker = null }) { ids -> selected = ids; picker = null } }
         "position" -> target?.let { ContextPositionPicker(it, { picker = null }) { picked -> position = picked; onPositionChange(picked); picker = null } }
+    }
+
+    preview?.let { draft ->
+        ContextCopyPreviewSheet(draft, working, error, onDismiss = { if (!working) { preview = null; error = null } }) {
+            perform { save(draft) }
+        }
+    }
+}
+
+@Composable
+private fun ContextCopyPreviewSheet(
+    preview: TransferPreview,
+    working: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val target = preview.target
+    val contents = preview.content
+    ContextSheet(onDismiss) {
+        ContextPickerHeader("预览跨会话复制", onDismiss)
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                Text(target.conversation.title.ifBlank { "未命名会话" }, style = MaterialTheme.typography.titleMedium)
+                Text(target.label(), color = MaterialTheme.colorScheme.primary)
+                Text(positionLabel(target.conversation, preview.position))
+            }
+            if (contents.omittedToolItems > 0) item {
+                Text("已略过 ${contents.omittedToolItems} 项未配对或未结束的工具记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (contents.messages.isEmpty()) item { Text("没有可复制的内容") }
+            items(contents.messages, key = { it.id }) { message ->
+                CardGroup {
+                    item(headlineContent = { Text(contextRoleLabel(message.role)) },
+                        supportingContent = { Text(contextMessageText(message).ifBlank { "空消息" }) })
+                }
+            }
+        }
+        if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+        error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDismiss, enabled = !working) { Text("取消预览") }
+            Button(onClick = onSave, enabled = !working && contents.messages.isNotEmpty()) { Text("复制并打开目标") }
+        }
     }
 }
 

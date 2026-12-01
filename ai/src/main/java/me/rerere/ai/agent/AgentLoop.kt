@@ -11,6 +11,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
@@ -21,6 +22,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlin.uuid.Uuid
 
 // 输出为空的工具会被当成没执行过，之后每一步都会再执行一次，所以换成占位文本
 private const val EMPTY_TOOL_OUTPUT = "(no output)"
@@ -99,10 +101,11 @@ internal class AgentLoop(
             parts = emptyList(),
             modelId = params.model.id,
         )
+        val toolBatchId = Uuid.random()
         val generated = if (request.stream) {
-            stream(step.messages, params, base)
+            stream(step.messages, params, base, toolBatchId)
         } else {
-            generate(step.messages, params, base)
+            generate(step.messages, params, base, toolBatchId)
         }
         update(hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now()))
     }
@@ -122,6 +125,7 @@ internal class AgentLoop(
         messages: List<UIMessage>,
         params: TextGenerationParams,
         base: UIMessage,
+        toolBatchId: Uuid,
     ): UIMessage {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
@@ -132,18 +136,22 @@ internal class AgentLoop(
             withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                 // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
                 // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
-                val handler = StreamChunkHandler(params.model)
+                val handler = StreamChunkHandler(params.model, toolBatchId)
                 var attempt = stepStart
                 var firstChunk: TimeMark? = null
                 var lastPreview: TimeMark? = null
+                var previewedText = false
                 request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                     try {
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
                         attempt = handler.handle(listOf(attempt), chunk).single()
                         latest = attempt
                         latestStart = mark
-                        if (lastPreview?.elapsedNow()?.let { it >= request.previewInterval } != false) {
+                        // TextStart and other progress events can share the frame with the first visible text.
+                        val firstText = !previewedText && chunk is StreamChunk.TextDelta && chunk.text.isNotBlank()
+                        if (firstText || lastPreview?.elapsedNow()?.let { it >= request.previewInterval } != false) {
                             preview(attempt.withStepStats(base, mark.elapsedNow()), newPartsFrom = base.parts.size)
+                            previewedText = previewedText || firstText
                             lastPreview = TimeSource.Monotonic.markNow()
                         }
                     } catch (e: CancellationException) {
@@ -181,6 +189,7 @@ internal class AgentLoop(
         messages: List<UIMessage>,
         params: TextGenerationParams,
         base: UIMessage,
+        toolBatchId: Uuid,
     ): UIMessage {
         // 非流式拿不到首 token 时间，只能统计最后一次尝试的整个请求耗时
         var requestMark = TimeSource.Monotonic.markNow()
@@ -192,7 +201,9 @@ internal class AgentLoop(
         // 和流式一样只追加 part，不并进之前步骤的文本或推理里，否则 newPartsFrom 之后就不全是这一步的内容了。
         // 一次请求只有一份 usage；没有返回时保持为空，累加时沿用之前步骤的统计
         val generated = base.copy(
-            parts = base.parts + result.message.parts,
+            parts = base.parts + result.message.parts.map { part ->
+                if (part is UIMessagePart.Tool) part.copy(toolBatchId = toolBatchId) else part
+            },
             annotations = result.message.annotations.ifEmpty { base.annotations },
             modelId = params.model.id,
             usage = result.usage,
@@ -207,20 +218,25 @@ internal class AgentLoop(
         for (tool in tools) {
             // 只给真正运行的工具计时；开始时先写一次，界面才能在执行中实时显示耗时
             val runs = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
-            if (runs) updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
+            if (runs) updateTool(tool) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
             val output = execute(tool)
-            updateTool(tool.toolCallId) {
+            updateTool(tool) {
                 it.copy(output = output, finishedAt = if (runs) Clock.System.now() else it.finishedAt)
             }
         }
     }
 
-    private suspend fun updateTool(toolCallId: String, transform: (UIMessagePart.Tool) -> UIMessagePart.Tool) {
+    private suspend fun updateTool(tool: UIMessagePart.Tool, transform: (UIMessagePart.Tool) -> UIMessagePart.Tool) {
         val current = checkNotNull(message)
         update(
             current.copy(
                 parts = current.parts.map { part ->
-                    if (part is UIMessagePart.Tool && part.toolCallId == toolCallId) transform(part) else part
+                    if (part is UIMessagePart.Tool && part.toolCallId == tool.toolCallId &&
+                        part.toolBatchId == tool.toolBatchId) {
+                        transform(part)
+                    } else {
+                        part
+                    }
                 }
             )
         )

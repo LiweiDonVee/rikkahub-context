@@ -93,6 +93,24 @@ class ConversationMessagesTest {
     }
 
     @Test
+    fun `approval leaves a historical reply with the same call id unchanged`() {
+        val pending = toolReply(ToolApprovalState.Pending)
+        val tool = pending.getTools().single()
+        val old = UIMessage.assistant("old").copy(parts = listOf(tool.copy(
+            approvalState = ToolApprovalState.Answered("old"),
+            output = listOf(UIMessagePart.Text("old")),
+        )))
+        val conversation = conversationOf(MessageNode(messages = listOf(old, pending), selectIndex = 1))
+        val updated = conversation.withToolApproval(tool.toolCallId, ToolApprovalState.Answered("new"))!!
+
+        assertEquals(old, updated.messageNodes.single().messages.first())
+        assertEquals(
+            ToolApprovalState.Answered("new"),
+            updated.currentMessages.single().getTools().single().approvalState
+        )
+    }
+
+    @Test
     fun `approval for a tool that is no longer pending is ignored`() {
         val reply = toolReply(ToolApprovalState.Approved)
         val toolCallId = reply.getTools().single().toolCallId

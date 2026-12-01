@@ -46,6 +46,7 @@ class RequestReviewGate {
 
     @Volatile private var mainConfirmed = false
     var cancelRun: () -> Unit = {}
+    internal var onMainApproved: suspend () -> Unit = {}
 
     suspend fun review(protocol: String, endpoint: String, body: String, purpose: String = "chat", notices: List<String> = emptyList()): String {
         val key = Triple("$purpose/$protocol", endpoint, body)
@@ -56,6 +57,7 @@ class RequestReviewGate {
         _preview.value = RequestReview(protocol, sanitizedEndpoint(endpoint), body, purpose, notices)
         val edited = waiting.await()
         validateRequestEdit(body, edited)
+        if (purpose == "chat") onMainApproved()
         approvedBodies[key] = edited
         if (purpose == "chat") reviewedMain = true
         _preview.value = null

@@ -9,6 +9,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.json
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.uuid.Uuid
 
 class ContextEngineeringTest {
     private fun tool(id: String = "one", output: String? = "result") = UIMessagePart.Tool(
@@ -62,6 +63,29 @@ class ContextEngineeringTest {
         assertEquals(listOf("one", "two"), continuation.last().getTools().map { it.toolCallId })
         assertEquals(3, continuation.last().parts.size)
         assertEquals(2, continuation.size)
+    }
+
+    @Test fun `explicit boundaries keep adjacent model requests separate`() {
+        val stepOne = Uuid.random()
+        val stepTwo = Uuid.random()
+        val message = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Text("prefix"),
+                tool("one").copy(toolBatchId = stepOne),
+                UIMessagePart.Text("same step"),
+                tool("two").copy(toolBatchId = stepOne),
+                tool("later", null).copy(toolBatchId = stepTwo),
+            ),
+        )
+        val restored = json.decodeFromString<UIMessage>(json.encodeToString(message))
+        assertEquals(message, restored)
+        val continued = contextAtBreakpoint(listOf(restored), message.id, 1, true)
+        assertEquals(message.parts.take(4), continued.last().parts)
+        val rewound = contextAtBreakpoint(listOf(restored), message.id, 3, false)
+        assertEquals(message.parts.take(1), rewound.last().parts)
+        val nextRewind = contextAtBreakpoint(listOf(restored), message.id, 4, false)
+        assertEquals(message.parts.take(4), nextRewind.last().parts)
     }
 
     @Test fun `continue refuses a parallel batch with a missing result`() {

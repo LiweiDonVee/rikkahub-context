@@ -45,6 +45,9 @@ interface MessageNodeDAO {
     @Query("SELECT id FROM message_node WHERE conversation_id = :conversationId")
     suspend fun getIds(conversationId: String): List<String>
 
+    @Query("SELECT id FROM message_node WHERE conversation_id = :conversationId AND instr(messages, :toolName) > 0")
+    suspend fun findToolNodeIds(conversationId: String, toolName: String): List<String>
+
     @Query("SELECT * FROM message_node WHERE id IN (:ids)")
     suspend fun getByIds(ids: List<String>): List<MessageNodeEntity>
 

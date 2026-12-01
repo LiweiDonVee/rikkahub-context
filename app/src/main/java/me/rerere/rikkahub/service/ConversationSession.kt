@@ -130,11 +130,16 @@ class ConversationSession(
         return current
     }
 
-    internal suspend fun changeBranch(transition: suspend () -> Conversation): Conversation =
+    internal suspend fun changeBranch(
+        owner: Job? = null,
+        transition: suspend () -> Conversation,
+    ): Conversation =
         writeMutex.withLock {
             flushLocked()
             synchronized(this) {
-                check(activeJobs.isEmpty() && _state.value === lastWritten) { "Finish the current message operation first" }
+                val ownsSlot = if (owner == null) activeJobs.isEmpty()
+                else _generationJob.value === owner && activeJobs.size == 1 && owner.isActive
+                check(ownsSlot && _state.value === lastWritten) { "Finish the current message operation first" }
                 changingBranch = true
             }
             try {
@@ -146,7 +151,7 @@ class ConversationSession(
                     }
                     lastWritten = selected
                     replyMessageId.value = null
-                    generationStartedAt.value = null
+                    if (owner == null) generationStartedAt.value = null
                     autoCompressedReplyId = null
                     selected
                 }

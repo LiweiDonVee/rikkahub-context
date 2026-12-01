@@ -20,6 +20,8 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.providers.PartGroup
+import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
@@ -101,8 +103,10 @@ class AgentLoopTest {
         val before = runToEnd().filterIsInstance<AgentEvent.MessageUpdated>()
         fixture()
         val after = runToEnd(request().copy(previewInterval = 1.days))
+        val throttled = after.filterIsInstance<AgentEvent.MessageUpdated>()
         assertEquals(1_004, before.size)
-        assertEquals(2, after.filterIsInstance<AgentEvent.MessageUpdated>().size)
+        assertEquals(3, throttled.size)
+        assertEquals("x", throttled.first { it.message.toText().isNotBlank() }.message.toText())
         assertEquals("x".repeat(1_000), after.finished().message.toText())
     }
 
@@ -125,6 +129,54 @@ class AgentLoopTest {
         received.await()
         job.cancelAndJoin()
         assertEquals("shown\n and retained", interrupted.await().toText())
+    }
+
+    @Test
+    fun `streamed tools retain their real model step when a later step reuses a call id`() = runTest {
+        provider.stream {
+            toolCall("shared", "read", "{\"n\":1}")
+            text("between")
+            toolCall("sibling", "read", "{\"n\":2}")
+            finish()
+        }
+        provider.stream {
+            toolCall("shared", "read", "{\"n\":3}")
+            finish()
+        }
+        provider.stream {
+            text("done")
+            finish()
+        }
+        val read = tool("read") { listOf(UIMessagePart.Text(it.jsonObject.getValue("n").jsonPrimitive.content)) }
+
+        val message = runToEnd(request(tools = listOf(read))).finished().message
+        val tools = message.getTools()
+        assertEquals(3, tools.size)
+        assertNotNull(tools[0].toolBatchId)
+        assertEquals(tools[0].toolBatchId, tools[1].toolBatchId)
+        assertTrue(tools[2].toolBatchId != tools[0].toolBatchId)
+        assertEquals(listOf("1", "2", "3"), tools.map { (it.output.single() as UIMessagePart.Text).text })
+        val groups = groupPartsByToolBoundary(provider.requests.last().messages.last().parts)
+        assertEquals(
+            listOf(listOf("shared", "sibling"), listOf("shared")),
+            groups.filterIsInstance<PartGroup.Tools>().map { group -> group.tools.map { it.toolCallId } }
+        )
+        assertEquals(listOf(UIMessagePart.Text("between")), (groups.first() as PartGroup.Content).parts)
+    }
+
+    @Test
+    fun `non streaming tools also distinguish adjacent model steps`() = runTest {
+        fun reply(vararg ids: String) = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = ids.map { UIMessagePart.Tool(toolCallId = it, toolName = "read", input = "{}") },
+        )
+        provider.result(reply("a", "b"))
+        provider.result(reply("c"))
+        provider.result(UIMessage.assistant("done"))
+        val tools = runToEnd(request(tools = listOf(tool("read")), stream = false)).finished().message.getTools()
+        assertNotNull(tools.first().toolBatchId)
+        assertEquals(listOf(2, 1), tools.groupBy { it.toolBatchId }.values.map { it.size })
+        assertTrue(tools.all { it.isExecuted })
     }
 
     @Test

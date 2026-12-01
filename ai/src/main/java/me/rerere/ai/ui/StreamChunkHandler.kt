@@ -11,6 +11,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.util.json
 import kotlin.time.Clock
+import kotlin.uuid.Uuid
 
 /**
  * 将 Provider 产生的通用流事件合并为一条 [UIMessage]。
@@ -54,7 +55,10 @@ import kotlin.time.Clock
  * 该类保存着一次响应流的合并状态，不是无状态转换器。每条并发响应流都必须使用独立实例，且
  * 事件应按 Provider 产生的顺序交给同一实例处理。
  */
-class StreamChunkHandler(private val model: Model? = null) {
+class StreamChunkHandler(
+    private val model: Model? = null,
+    private val toolBatchId: Uuid? = null,
+) {
     // Map 的值是对应 part 在当前助手消息 parts 列表中的下标。
     private val textPartIndexes = mutableMapOf<String, Int>()
     private val reasoningPartIndexes = mutableMapOf<String, Int>()
@@ -163,7 +167,9 @@ class StreamChunkHandler(private val model: Model? = null) {
             }
 
             is StreamChunk.ToolCallStart -> {
-                if (parts.any { it is UIMessagePart.Tool && it.toolCallId == chunk.id }) {
+                if (parts.any {
+                        it is UIMessagePart.Tool && it.toolCallId == chunk.id && it.toolBatchId == toolBatchId
+                    }) {
                     this
                 } else {
                     copy(parts = parts + UIMessagePart.Tool(
@@ -171,13 +177,14 @@ class StreamChunkHandler(private val model: Model? = null) {
                         toolName = chunk.toolName,
                         input = "",
                         metadata = chunk.metadata,
+                        toolBatchId = toolBatchId,
                     ))
                 }
             }
 
             is StreamChunk.ToolCallDelta -> copy(parts = parts.map { part ->
                 // 工具调用可以并行生成，通过 toolCallId 而不是 part 位置识别目标。
-                if (part is UIMessagePart.Tool && part.toolCallId == chunk.id) {
+                if (part is UIMessagePart.Tool && part.toolCallId == chunk.id && part.toolBatchId == toolBatchId) {
                     part.copy(
                         toolName = part.toolName + chunk.toolNameDelta,
                         input = part.input + chunk.inputDelta,
@@ -190,7 +197,7 @@ class StreamChunkHandler(private val model: Model? = null) {
 
             is StreamChunk.ToolCallEnd -> this
             is StreamChunk.ToolCallOutput -> copy(parts = parts.map { part ->
-                if (part is UIMessagePart.Tool && part.toolCallId == chunk.id) {
+                if (part is UIMessagePart.Tool && part.toolCallId == chunk.id && part.toolBatchId == toolBatchId) {
                     part.copy(output = listOf(UIMessagePart.Text(chunk.output)))
                 } else {
                     part

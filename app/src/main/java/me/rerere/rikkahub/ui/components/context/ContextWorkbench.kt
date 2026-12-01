@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,7 +29,10 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.*
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.RequestReviewGate
+import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.local.askUserQuestions
 import me.rerere.rikkahub.data.db.entity.ContextRequestEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ContextInsertionPosition
@@ -65,6 +69,7 @@ fun ContextWorkbench(conversationId: Uuid, initialMessageId: Uuid, onDismiss: ()
     var choosingMessage by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var replayPart by remember { mutableStateOf<Int?>(null) }
+    var reanswer by remember { mutableStateOf<AskUserHistoryAnchor?>(null) }
     var selection by remember { mutableStateOf(ContextSelection()) }
     LaunchedEffect(messageId) { selection = message?.contextState?.requestSelection ?: ContextSelection() }
     var createBranch by remember { mutableStateOf(false) }
@@ -84,8 +89,10 @@ fun ContextWorkbench(conversationId: Uuid, initialMessageId: Uuid, onDismiss: ()
         insertionPosition = if (node == null) ContextInsertionPosition.End else if (before) ContextInsertionPosition.Before(node.id) else ContextInsertionPosition.After(node.id)
     }
     fun preview(part: Int?, continueAfter: Boolean) = perform {
-        if (createBranch) service.createConversationBranch(conversationId, messageId)
-        gate = service.previewContextRequest(conversationId, messageId, part, continueAfter, selection, newVariant)
+        gate = service.previewContextRequest(
+            conversationId, messageId, part, continueAfter, selection, newVariant,
+            branchOnConfirm = createBranch,
+        )
     }
     ContextSheet(onDismiss) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -109,7 +116,7 @@ fun ContextWorkbench(conversationId: Uuid, initialMessageId: Uuid, onDismiss: ()
                             trailingContent = { if (message != null) ItemActionMenu(listOf(
                                 ItemAction("插入消息之前", HugeIcons.Add01, enabled = !busy) { insert(true) },
                                 ItemAction("插入消息之后", HugeIcons.Add01, enabled = !busy) { insert(false) },
-                                ItemAction("创建会话分支", HugeIcons.Copy01, enabled = !busy) { perform {
+                                ItemAction(stringResource(R.string.chat_branch_create_here), HugeIcons.Copy01, enabled = !busy) { perform {
                                     service.createConversationBranch(conversationId, messageId)
                                     onDismiss()
                                 } },
@@ -142,11 +149,21 @@ fun ContextWorkbench(conversationId: Uuid, initialMessageId: Uuid, onDismiss: ()
                         }
                         if (message != null) {
                             item {
+                                val toolSteps = remember(message.parts) {
+                                    message.parts.filterIsInstance<UIMessagePart.Tool>()
+                                        .mapNotNull { it.toolBatchId }.distinct()
+                                        .mapIndexed { index, id -> id to index + 1 }.toMap()
+                                }
                                 CardGroup {
                                     if (message.parts.isEmpty()) item(headlineContent = { Text("这条消息还没有内容") }, supportingContent = { Text("点按上方 + 添加正文或思考。") }, leadingContent = { CardGroupIcon(HugeIcons.Add01) })
                                     message.parts.forEachIndexed { index, part ->
                                         item(onClick = { edit() }, leadingContent = { CardGroupIcon(contextPartIcon(part)) },
                                             headlineContent = { Text(contextPartLabel(part)) },
+                                            overlineContent = {
+                                                (part as? UIMessagePart.Tool)?.toolBatchId?.let(toolSteps::get)?.let { step ->
+                                                    Text(stringResource(R.string.workbench_tool_step, step))
+                                                }
+                                            },
                                             supportingContent = { Text(partPreview(part).ifBlank { "空内容" }, maxLines = 4, overflow = TextOverflow.Ellipsis) },
                                             trailingContent = { Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Switch(index !in message.contextState.excludedParts, enabled = !busy, onCheckedChange = { included -> perform { service.setContextExclusion(conversationId, message.id, index, !included) } })
@@ -154,7 +171,15 @@ fun ContextWorkbench(conversationId: Uuid, initialMessageId: Uuid, onDismiss: ()
                                                     add(ItemAction("编辑内容", HugeIcons.Edit03, enabled = !busy) { edit() })
                                                     add(ItemAction("从这里重新生成", HugeIcons.Refresh03, enabled = !busy) { preview(index, false) })
                                                     if (part is UIMessagePart.Tool) {
-                                                        add(ItemAction("重新执行工具", HugeIcons.Play, enabled = !busy) { replayPart = index })
+                                                        if (part.toolName == ASK_USER_TOOL_NAME) {
+                                                            if (part.askUserQuestions().isNotEmpty()) {
+                                                                add(ItemAction(stringResource(R.string.chat_message_tool_ask_reanswer), HugeIcons.BubbleChatQuestion, enabled = !busy) {
+                                                                    reanswer = AskUserHistoryAnchor(message.id, index, part)
+                                                                })
+                                                            }
+                                                        } else {
+                                                            add(ItemAction("重新执行工具", HugeIcons.Play, enabled = !busy) { replayPart = index })
+                                                        }
                                                         add(ItemAction("从结果继续", HugeIcons.ArrowRight01, enabled = !busy) { preview(index, true) })
                                                     }
                                                 })
@@ -186,7 +211,7 @@ fun ContextWorkbench(conversationId: Uuid, initialMessageId: Uuid, onDismiss: ()
                             }
                             Spacer(Modifier.height(16.dp))
                             CardGroup(title = { Text("保留路径") }) {
-                                switchItem(createBranch, { createBranch = it }, headlineContent = { Text("创建会话分支后发送") })
+                                switchItem(createBranch, { createBranch = it }, headlineContent = { Text("确认后创建会话分支") })
                                 switchItem(newVariant, { newVariant = it }, headlineContent = { Text("保留为可切换的回复版本") })
                             }
                         }
@@ -231,6 +256,15 @@ fun ContextWorkbench(conversationId: Uuid, initialMessageId: Uuid, onDismiss: ()
         insertionPosition = null
         service.getConversationFlow(conversationId).value.messageNodes.firstOrNull { it.id == nodes.firstOrNull() }?.let { messageId = it.currentMessage.id }
     }) }
+    reanswer?.let { anchor ->
+        AskUserReanswerSheet(
+            conversationId = conversationId,
+            anchor = anchor,
+            onDismiss = { reanswer = null },
+            onSaved = { messageId = it },
+            onSend = onDismiss,
+        )
+    }
     replayPart?.let { index -> AlertDialog(onDismissRequest = { replayPart = null }, title = { Text("重新执行此工具？") }, text = { Text("使用已保存的参数运行所选工具。工具可能产生外部副作用。") }, confirmButton = { TextButton(onClick = { perform { service.rerunContextTool(conversationId, messageId, index, confirmedSideEffects = true); replayPart = null } }) { Text("执行工具") } }, dismissButton = { TextButton(onClick = { replayPart = null }) { Text("取消") } }) }
     gate?.let { active -> RequestPreviewDialog(active, onDismiss = { active.cancel(); gate = null }, onSend = { gate = null; onDismiss() }) }
 }

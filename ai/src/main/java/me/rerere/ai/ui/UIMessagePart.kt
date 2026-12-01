@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.util.json
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.uuid.Uuid
 
 @Serializable
 sealed class ToolApprovalState {
@@ -28,7 +29,10 @@ sealed class ToolApprovalState {
 
     @Serializable
     @SerialName("answered")
-    data class Answered(val answer: String) : ToolApprovalState()
+    data class Answered(
+        val answer: String,
+        @SerialName("ask_user_form") val askUserForm: JsonObject? = null,
+    ) : ToolApprovalState()
 }
 
 fun ToolApprovalState.canResumeToolExecution(): Boolean {
@@ -191,6 +195,7 @@ sealed class UIMessagePart {
         // 本地执行的起止时间，只统计真正运行工具的耗时；拒绝、问答和旧消息都为空
         val startedAt: Instant? = null,
         val finishedAt: Instant? = null,
+        val toolBatchId: Uuid? = null,
     ) : UIMessagePart() {
         /** Whether the tool has been executed (has output) */
         val isExecuted: Boolean get() = output.isNotEmpty()
@@ -216,6 +221,7 @@ sealed class UIMessagePart {
                 metadata = if (other.metadata != null) other.metadata else metadata,
                 startedAt = startedAt,
                 finishedAt = finishedAt,
+                toolBatchId = toolBatchId ?: other.toolBatchId,
             )
         }
     }

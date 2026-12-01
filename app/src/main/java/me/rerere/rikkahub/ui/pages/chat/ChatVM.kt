@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
@@ -263,9 +264,11 @@ class ChatVM(
         }
     }
 
-    suspend fun forkMessage(message: UIMessage): Conversation {
-        return chatService.createConversationBranch(_conversationId, message.id)
-    }
+    suspend fun createBranchAtMessage(message: UIMessage): Conversation =
+        chatService.createConversationBranch(_conversationId, message.id)
+
+    suspend fun forkConversationAtMessage(message: UIMessage): Conversation =
+        chatService.forkConversationAtMessage(_conversationId, message.id)
 
     suspend fun revealBranchNode(nodeId: Uuid): Conversation = chatService.revealBranchNode(_conversationId, nodeId)
 
@@ -297,9 +300,11 @@ class ChatVM(
 
     fun handleToolAnswer(
         toolCallId: String,
-        answer: String,
+        answer: ToolApprovalState.Answered,
     ) {
-        chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
+        chatService.handleToolApproval(
+            _conversationId, toolCallId, approved = true, answer = answer.answer, askUserForm = answer.askUserForm,
+        )
     }
 
     fun stopGeneration() {

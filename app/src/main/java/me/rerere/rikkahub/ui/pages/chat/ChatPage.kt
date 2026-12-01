@@ -79,6 +79,7 @@ import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.MoreVertical
+import me.rerere.hugeicons.stroke.BubbleChatQuestion
 import me.rerere.hugeicons.stroke.GitFork
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.rikkahub.R
@@ -89,6 +90,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.repository.ConversationTree
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellStatus
 import me.rerere.rikkahub.service.ChatError
@@ -351,11 +353,14 @@ private fun ChatPageContent(
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
-    var showBranchTree by rememberSaveable { mutableStateOf(false) }
+    var showBranchTree by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var showQuestions by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    var comparisonTree by remember(conversation.id) { mutableStateOf<ConversationTree?>(null) }
     var changingBranch by remember { mutableStateOf(false) }
     val repository: ConversationRepository = koinInject()
     val branchError = stringResource(R.string.chat_branch_tree_error)
     val branchCreated = stringResource(R.string.chat_branch_tree_created)
+    val conversationForkError = stringResource(R.string.chat_branch_create_conversation_error)
     fun changeBranch(targetNode: Uuid?, open: suspend () -> Conversation) {
         if (changingBranch) return
         changingBranch = true
@@ -363,6 +368,7 @@ private fun ChatPageContent(
             try {
                 val selected = open()
                 showBranchTree = false
+                showQuestions = false
                 previewMode = false
                 val index = if (targetNode == null) selected.messageNodes.lastIndex else
                     selected.messageNodes.indexOfFirst { it.id == targetNode }
@@ -381,11 +387,20 @@ private fun ChatPageContent(
             conversation = conversation,
             onDismiss = { showBranchTree = false },
             loadTree = { repository.getConversationTree(conversation.id) },
+            findMessages = { repository.searchConversationMessages(conversation.id, it) },
             onSelect = { branchId, nodeId ->
                 changeBranch(nodeId) {
                     if (branchId == null) contextConversation
                     else contextService.switchConversationBranch(conversation.id, branchId)
                 }
+            },
+            onQuestions = {
+                showBranchTree = false
+                showQuestions = true
+            },
+            onCompare = {
+                showBranchTree = false
+                comparisonTree = it
             },
             onSelectVersion = { nodeId, index ->
                 changeBranch(nodeId) {
@@ -393,6 +408,25 @@ private fun ChatPageContent(
                     contextService.getConversation(conversation.id) ?: contextConversation
                 }
             },
+        )
+    }
+    if (showQuestions) {
+        ConversationQuestionsSheet(
+            onDismiss = { showQuestions = false },
+            loadQuestions = { repository.getConversationQuestions(conversation.id) },
+            onLocate = { entry ->
+                changeBranch(entry.nodeId) {
+                    contextService.revealBranchMessage(conversation.id, entry.nodeId, entry.messageId)
+                }
+            },
+        )
+    }
+    comparisonTree?.let { tree ->
+        ConversationBranchComparisonSheet(
+            tree = tree,
+            store = contextService.contextRequestStore,
+            onDismiss = { comparisonTree = null },
+            loadComparison = { first, second -> repository.compareBranches(conversation.id, first, second) },
         )
     }
     val selectionState = rememberChatSelectionState()
@@ -462,6 +496,7 @@ private fun ChatPageContent(
                         previewMode = true
                     },
                     onShowBranchTree = { showBranchTree = true },
+                    onShowQuestions = { showQuestions = true },
                     onExport = {
                         // 跟消息上的分享一样进入多选，默认全选，用户可以再挑
                         previewMode = false
@@ -585,7 +620,19 @@ private fun ChatPageContent(
                 },
                 onForkMessage = {
                     changeBranch(null) {
-                        vm.forkMessage(message = it).also { toaster.show(branchCreated, type = ToastType.Success) }
+                        vm.createBranchAtMessage(message = it).also { toaster.show(branchCreated, type = ToastType.Success) }
+                    }
+                },
+                onForkConversation = { message ->
+                    scope.launch {
+                        try {
+                            val fork = vm.forkConversationAtMessage(message)
+                            navigateToChatPage(navController, chatId = fork.id)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            toaster.show(e.message ?: conversationForkError, type = ToastType.Error)
+                        }
                     }
                 },
                 onDelete = {
@@ -748,6 +795,7 @@ private fun TopBar(
     onInsertContext: () -> Unit,
     onShowOverview: () -> Unit,
     onShowBranchTree: () -> Unit,
+    onShowQuestions: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
     onUpdateTitle: (String) -> Unit
@@ -831,6 +879,7 @@ private fun TopBar(
                     onInsertContext = onInsertContext,
                     onShowOverview = onShowOverview,
                     onShowBranchTree = onShowBranchTree,
+                    onShowQuestions = onShowQuestions,
                     onExport = onExport,
                     onDelete = onDelete,
                 )
@@ -882,6 +931,7 @@ private fun ChatPageMenu(
     onInsertContext: () -> Unit,
     onShowOverview: () -> Unit,
     onShowBranchTree: () -> Unit,
+    onShowQuestions: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -924,27 +974,34 @@ private fun ChatPageMenu(
             onDismissRequest = { expanded = false },
         ) {
             DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 2)) {
-                MenuItem(text = "插入上下文", icon = HugeIcons.MessageAdd01, index = 0, count = 4, itemEnabled = true, onClick = onInsertContext)
+                MenuItem(text = "插入上下文", icon = HugeIcons.MessageAdd01, index = 0, count = 5, itemEnabled = true, onClick = onInsertContext)
                 MenuItem(
                     text = stringResource(R.string.chat_page_conversation_map),
                     icon = HugeIcons.LeftToRightListBullet,
                     index = 1,
-                    count = 4,
+                    count = 5,
                     onClick = onShowOverview,
                 )
                 MenuItem(
                     text = stringResource(R.string.chat_branch_tree_title),
                     icon = HugeIcons.GitFork,
                     index = 2,
-                    count = 4,
+                    count = 5,
                     itemEnabled = true,
                     onClick = onShowBranchTree,
                 )
                 MenuItem(
+                    text = stringResource(R.string.chat_questions_title),
+                    icon = HugeIcons.BubbleChatQuestion,
+                    index = 3,
+                    count = 5,
+                    onClick = onShowQuestions,
+                )
+                MenuItem(
                     text = stringResource(R.string.export_title),
                     icon = HugeIcons.Share04,
-                    index = 3,
-                    count = 4,
+                    index = 4,
+                    count = 5,
                     onClick = onExport,
                 )
             }

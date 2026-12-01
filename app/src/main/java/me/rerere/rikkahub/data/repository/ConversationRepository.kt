@@ -12,12 +12,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+import me.rerere.rikkahub.data.ai.tools.local.askUserQuestions
+import me.rerere.rikkahub.data.ai.tools.local.savedAskUserAnswers
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.FavoriteDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
+import me.rerere.rikkahub.data.db.entity.ContextRequestSummary
 import me.rerere.rikkahub.data.db.entity.ConversationBranchEntity
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.ConversationPathEntity
@@ -25,9 +31,11 @@ import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.model.ContextInsertionPosition
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ContextConversationSort
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.insertContextNodes
 import me.rerere.rikkahub.utils.JsonInstant
 import java.time.Instant
 import kotlin.uuid.Uuid
@@ -385,20 +393,72 @@ class ConversationRepository(
         ConversationTree(branchDAO.links(id), branchDAO.branches(id))
     }
 
-    suspend fun createConversationBranch(conversationId: Uuid, messageId: Uuid): Conversation =
+    internal suspend fun getConversationQuestions(conversationId: Uuid): List<ConversationQuestion> =
+        database.withTransaction {
+            val id = conversationId.toString()
+            val tree = getConversationTree(conversationId)
+            val preferred = tree.preferredBranchesByPath()
+            val byVersion = tree.links.asSequence()
+                .mapNotNull { link -> preferred[link.id]?.let { branch -> link.messageId to branch } }
+                .sortedByDescending { it.second.active }
+                .distinctBy { it.first }
+                .toMap()
+            val branchNumbers = tree.branches.mapIndexed { index, branch -> branch.id to index + 1 }.toMap()
+            val isLinear = tree.branches.isEmpty()
+            val questions = mutableListOf<ConversationQuestion>()
+            val candidates = messageNodeDAO.findToolNodeIds(id, JsonInstant.encodeToString(ASK_USER_TOOL_NAME))
+            for (chunk in candidates.chunked(64)) {
+                for (entity in messageNodeDAO.getByIds(chunk)) {
+                    val node = entity.toModel(emptySet())
+                    for (message in node.messages) {
+                        val branch = byVersion[message.id.toString()]
+                        message.parts.forEachIndexed { index, part ->
+                            if (part is UIMessagePart.Tool && part.toolName == ASK_USER_TOOL_NAME) {
+                                val answers = part.savedAskUserAnswers()
+                                part.askUserQuestions().forEach { question ->
+                                    questions.add(ConversationQuestion(
+                                        node.id, message.id, index, question, answers[question.id], message.createdAt,
+                                        branch?.let { branchNumbers[it.id] }, branch?.active == true || isLinear && node.currentMessage.id == message.id,
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            questions.sortedWith(compareByDescending<ConversationQuestion> { it.createdAt }.thenBy { it.partIndex })
+        }
+
+    suspend fun createConversationBranch(
+        conversationId: Uuid,
+        messageId: Uuid,
+        reviseMessage: ((UIMessage) -> UIMessage)? = null,
+    ): Conversation =
         database.withTransaction {
             val conversation = checkNotNull(getConversationById(conversationId))
             val nodeIndex = conversation.messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
             require(nodeIndex >= 0) { "Message not found in the active branch" }
             val id = conversationId.toString()
-            val previous = branchDAO.active(id) ?: seedBranch(id, conversation.messageNodes)
             val selected = conversation.messageNodes[nodeIndex]
+            val original = selected.messages.first { it.id == messageId }
+            val version = if (reviseMessage == null) {
+                original
+            } else {
+                require(selected.currentMessage.id == messageId) { "Message version changed" }
+                reviseMessage(original).also { revised ->
+                    require(selected.messages.none { it.id == revised.id })
+                    val node = selected.copy(messages = selected.messages + revised)
+                    require(!revised.hasBase64Part())
+                    messageNodeDAO.insertAll(listOf(node.toEntity(id, nodeIndex)))
+                    messageFtsManager.appendNodes(id, listOf(node.copy(messages = listOf(revised), selectIndex = 0)))
+                }
+            }
+            val previous = branchDAO.active(id) ?: seedBranch(id, conversation.messageNodes)
             val prefix = branchDAO.path(previous.tipId).take(nodeIndex + 1)
             val tip = prefix.last()
-            val selectedTip = if (tip.messageId == messageId.toString()) {
+            val selectedTip = if (tip.messageId == version.id.toString()) {
                 tip
             } else {
-                val version = selected.messages.first { it.id == messageId }
                 pathLink(id, tip.parentId, selected.id.toString(), version).also {
                     branchDAO.insertLinks(listOf(it))
                 }
@@ -427,6 +487,49 @@ class ConversationRepository(
             val entity = conversationDAO.getConversationById(conversationId.toString()) ?: return@withTransaction null
             val branch = branchDAO.branches(entity.id).firstOrNull { it.id == branchId } ?: return@withTransaction null
             conversationEntityToConversation(entity, loadPathNodes(entity.id, branch.tipId))
+        }
+
+    internal suspend fun insertContextCopy(
+        conversationId: Uuid,
+        branchId: String?,
+        position: ContextInsertionPosition,
+        nodes: List<MessageNode>,
+        prepare: (Conversation) -> Conversation,
+    ): Conversation = database.withTransaction {
+        val previous = if (branchId != null) {
+            switchConversationBranch(conversationId, branchId)
+        } else {
+            check(branchDAO.active(conversationId.toString()) == null) { "目标会话的分支已变化，请重新选择" }
+            checkNotNull(getConversationById(conversationId)) { "目标会话已删除" }
+        }
+        val updated = prepare(previous.insertContextNodes(position, nodes))
+        updateConversation(updated, previous)
+        updated
+    }
+
+    internal suspend fun compareBranches(conversationId: Uuid, firstId: String, secondId: String): BranchComparison =
+        database.withTransaction {
+            require(firstId != secondId)
+            val first = checkNotNull(getBranchConversation(conversationId, firstId))
+            val second = checkNotNull(getBranchConversation(conversationId, secondId))
+            val shared = first.currentMessages.mapTo(hashSetOf()) { it.id }
+                .intersect(second.currentMessages.mapTo(hashSetOf()) { it.id })
+            suspend fun side(conversation: Conversation): ComparedBranch {
+                val replies = conversation.currentMessages.filter { it.role == MessageRole.ASSISTANT && it.id !in shared }
+                    .associateBy { it.id.toString() }
+                val decisions = replies.values.flatMap { message ->
+                    message.parts.filterIsInstance<UIMessagePart.Tool>().flatMap { part ->
+                        val questions = part.askUserQuestions()
+                        val answers = if (questions.isEmpty()) emptyMap() else part.savedAskUserAnswers()
+                        questions.map { question -> BranchDecision(question.prompt, answers[question.id]) }
+                    }
+                }
+                val requests = replies.keys.chunked(400)
+                    .flatMap { database.contextRequestDao().summaries(conversationId.toString(), it) }
+                    .sortedWith(compareByDescending<ContextRequestSummary> { it.createdAt }.thenByDescending { it.id })
+                return ComparedBranch(replies, decisions, requests)
+            }
+            BranchComparison(side(first), side(second))
         }
 
     suspend fun knownImportNodes(conversationId: Uuid): Set<Uuid> =
@@ -570,6 +673,9 @@ class ConversationRepository(
         sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
         assistantId: Uuid? = null,
     ) = messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
+
+    internal suspend fun searchConversationMessages(conversationId: Uuid, keyword: String) =
+        messageFtsManager.search(keyword, conversationId = conversationId.toString())
 
     /** 只在 [assistantIds] 这些助手的对话里搜索 */
     suspend fun searchMessagesOfAssistants(keyword: String, assistantIds: Set<Uuid>) =

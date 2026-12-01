@@ -10,6 +10,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toolStepIndices
 import me.rerere.ai.util.json
 import kotlin.uuid.Uuid
 
@@ -153,18 +154,22 @@ fun UIMessage.restoreContextOriginal(): UIMessage = contextState.originalParts?.
     copy(parts = it, contextState = contextState.copy(originalParts = null, excludedParts = emptySet(), invalidOpaqueParts = emptySet()))
 } ?: this
 
-/** Regenerate before a part, or continue after its entire consecutive parallel call group. */
+/** Regenerate before a part, or continue after its tool step. */
 fun contextAtBreakpoint(history: List<UIMessage>, messageId: Uuid, partIndex: Int?, continueAfter: Boolean, selection: ContextSelection = ContextSelection()): List<UIMessage> {
     val index = history.indexOfFirst { it.id == messageId }
     require(index >= 0) { "Breakpoint message no longer exists" }
     val message = history[index]
     if (partIndex == null) return history.take(if (continueAfter) index + 1 else index)
     require(partIndex in message.parts.indices) { "Breakpoint part no longer exists" }
-    var end = if (continueAfter) partIndex + 1 else partIndex
-    if (continueAfter && message.parts[partIndex] is UIMessagePart.Tool) {
-        while (end < message.parts.size && message.parts[end] is UIMessagePart.Tool) end++
-        val start = (partIndex downTo 0).takeWhile { message.parts[it] is UIMessagePart.Tool }.last()
-        require((start until end).all { toolIndex ->
+    val tool = message.parts[partIndex] as? UIMessagePart.Tool
+    val members = message.parts.toolStepIndices(partIndex)
+    val end = when {
+        continueAfter -> (members.lastOrNull() ?: partIndex) + 1
+        tool?.toolBatchId != null -> members.first()
+        else -> partIndex
+    }
+    if (continueAfter && members.isNotEmpty()) {
+        require(members.all { toolIndex ->
             val tool = message.parts[toolIndex] as UIMessagePart.Tool
             tool.isExecuted || toolIndex in message.contextState.excludedParts || message.contextState.excluded ||
                 message.id.toString() in selection.excludedMessages || !selection.includeToolCalls || !selection.includeToolResults ||

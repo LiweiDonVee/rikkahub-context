@@ -3,7 +3,7 @@
   <h1>RikkaHub Context Engineering</h1>
   <p><strong>Your context. Your decisions.</strong></p>
   <p>A native Android workspace for user-directed context engineering.</p>
-  <p><a href="https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.3.0-context.5">Download APK</a> · <a href="README.md">简体中文</a> · <a href="README_ZH_TW.md">繁體中文</a></p>
+  <p><a href="https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.3.2-context.6">Download APK</a> · <a href="README.md">简体中文</a> · <a href="README_ZH_TW.md">繁體中文</a></p>
 </div>
 
 An independent fork of [RikkaHub](https://github.com/rikkahub/rikkahub) that puts context composition in your hands.
@@ -57,11 +57,11 @@ Choose the DeepSeek export ZIP in **Settings → Backup and restore → Import a
 
 ## Install
 
-Current version: **3.3.0-context.5**. Android 8.0 / API 26 or later.
+Current version: **3.3.2-context.6**. Android 8.0 / API 26 or later.
 
-- [ARM64 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.0-context.5/RikkaHub-Context-3.3.0-context.5-arm64-v8a-debug.apk).
-- [Universal APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.0-context.5/RikkaHub-Context-3.3.0-context.5-universal-debug.apk), with ARM64 and x86_64.
-- [Releases](https://github.com/LiweiDonVee/rikkahub-context/releases) · [SHA-256 checksums](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.0-context.5/SHA256SUMS.txt).
+- [ARM64 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.2-context.6/RikkaHub-Context-3.3.2-context.6-arm64-v8a-debug.apk).
+- [Universal APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.2-context.6/RikkaHub-Context-3.3.2-context.6-universal-debug.apk), with ARM64 and x86_64.
+- [Releases](https://github.com/LiweiDonVee/rikkahub-context/releases) · [SHA-256 checksums](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.2-context.6/SHA256SUMS.txt).
 
 The current APKs use Debug signing and package `me.rerere.rikkahub.context.debug`, so they can coexist with official RikkaHub. Configure your own provider, endpoint and model in the existing settings.
 

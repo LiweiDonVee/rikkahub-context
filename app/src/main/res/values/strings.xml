@@ -1776,6 +1776,9 @@
   <string name="setting_page_preferences_notification_floating_window_desc">When you leave the app while the AI is still replying, show a floating icon. Tap it to check progress, confirm tool calls and reply quickly</string>
   <string name="setting_page_preferences_notification_overlay_permission">Grant overlay permission</string>
   <string name="setting_page_preferences_notification_overlay_permission_desc">The floating window will not appear without this permission</string>
+  <string name="setting_page_preferences_notification_battery_optimization">Ignore battery optimization</string>
+  <string name="setting_page_preferences_notification_battery_optimization_on">Allowed. Background generation is less likely to be stopped by the system</string>
+  <string name="setting_page_preferences_notification_battery_optimization_off">Not allowed. The system may stop background generation to save battery</string>
   <string name="floating_chat_open_conversation">Open conversation</string>
   <string name="floating_chat_collapse">Collapse</string>
   <string name="floating_chat_close">Close floating window</string>
@@ -1826,6 +1829,8 @@
   <string name="assistant_page_local_tools_phone_use_desc">Let the AI read the screen and operate other apps on this phone</string>
   <string name="assistant_page_local_tools_phone_use_service_off">The accessibility service is off. Turn this switch off and on again to open the settings. If the system greys the option out, allow restricted settings for this app in App info first.</string>
   <string name="assistant_page_local_tools_phone_use_enable_service">Turn on \"RikkaHub Phone Use\" in the accessibility settings</string>
+  <string name="assistant_page_local_tools_phone_use_service_stopped">The system has stopped the accessibility service, although the system settings still show it as on (some phones do this after the app is swiped away from recent apps). Turn this switch off and on again to open the settings, then turn \"RikkaHub Phone Use\" off and on there. Locking RikkaHub in recent apps and allowing auto-start keeps it from happening again.</string>
+  <string name="assistant_page_local_tools_phone_use_restart_service">Turn \"RikkaHub Phone Use\" off and on again in the accessibility settings</string>
   <string name="assistant_page_local_tools_phone_use_floating_window_required">Turn on the background floating window first</string>
   <string name="phone_use_accessibility_description">Lets the AI assistant read the screen and perform taps, swipes and text input for you when you enable the Phone Use tool. Nothing is done unless the assistant is running a task you asked for.</string>
   <string name="setting_display_page_auto_compress_title">Auto-compress Context</string>
@@ -1927,8 +1932,6 @@
   <string name="quick_start_page_deepseek_api_desc">Your website account and the API are billed separately: create an API key and top up on the DeepSeek Platform, enter it in the built-in DeepSeek provider and add models, then set it as the default model on the General tab.</string>
   <string name="quick_start_page_deepseek_get_key">Get API Key</string>
   <string name="quick_start_page_deepseek_configure">Set up DeepSeek</string>
-  <string name="quick_start_card_title">No models available yet</string>
-  <string name="quick_start_card_desc">RikkaHub needs a model provider to chat. Follow the quick start to set up a provider and default model, or migrate your chat history from DeepSeek.</string>
   <string name="setting_page_quick_start">Quick Start</string>
   <string name="setting_page_quick_start_desc">Set up providers and models step by step, or migrate from DeepSeek</string>
   <string name="deepseek_archive_assistant">DeepSeek history</string>

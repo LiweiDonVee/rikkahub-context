@@ -3,7 +3,7 @@
   <h1>RikkaHub Context Engineering</h1>
   <p><strong>上下文完全由你掌控，下一步由你决定。</strong></p>
   <p>原生 Android 上下文工程工作台</p>
-  <p><a href="https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.3.0-context.5">下载 APK</a> · <a href="docs/context-engineering/user-guide.zh-CN.md">使用指南</a> · <a href="README_EN.md">English</a> · <a href="README_ZH_TW.md">繁體中文</a></p>
+  <p><a href="https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.3.2-context.6">下载 APK</a> · <a href="docs/context-engineering/user-guide.zh-CN.md">使用指南</a> · <a href="README_EN.md">English</a> · <a href="README_ZH_TW.md">繁體中文</a></p>
 </div>
 
 基于 [RikkaHub](https://github.com/rikkahub/rikkahub) 的独立 Fork，让你自主组织模型看到的内容，并直接干预交互过程。
@@ -68,11 +68,11 @@
 
 ## 安装
 
-当前版本：**3.3.0-context.5**。支持 Android 8.0 / API 26 及以上。
+当前版本：**3.3.2-context.6**。支持 Android 8.0 / API 26 及以上。
 
-- [ARM64 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.0-context.5/RikkaHub-Context-3.3.0-context.5-arm64-v8a-debug.apk)：普通 ARM64 手机。
-- [通用 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.0-context.5/RikkaHub-Context-3.3.0-context.5-universal-debug.apk)：包含 ARM64 和 x86_64。
-- [版本与更新记录](https://github.com/LiweiDonVee/rikkahub-context/releases) · [校验文件](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.0-context.5/SHA256SUMS.txt)
+- [ARM64 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.2-context.6/RikkaHub-Context-3.3.2-context.6-arm64-v8a-debug.apk)：普通 ARM64 手机。
+- [通用 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.2-context.6/RikkaHub-Context-3.3.2-context.6-universal-debug.apk)：包含 ARM64 和 x86_64。
+- [版本与更新记录](https://github.com/LiweiDonVee/rikkahub-context/releases) · [校验文件](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.2-context.6/SHA256SUMS.txt)
 
 本次分发使用 Debug 签名。应用包名为 `me.rerere.rikkahub.context.debug`，可与官方 RikkaHub 并存。安装后在原有设置中配置自己的 Provider、端点和模型；模型、API 和上下文组织方式由你选择。
 

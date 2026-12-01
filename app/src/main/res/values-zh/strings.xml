@@ -1828,6 +1828,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_local_tools_phone_use_desc">允许 AI 读取屏幕并操作此手机上的其他应用</string>
   <string name="assistant_page_local_tools_phone_use_service_off">无障碍服务已关闭。请将此开关关闭再打开，以进入设置。若该选项在系统中呈灰色不可用，请先在\"应用信息\"中为此应用允许受限设置。并且将应用的自启动开关打开，可以避免无障碍权限被频繁收回。</string>
   <string name="assistant_page_local_tools_phone_use_enable_service">在无障碍设置中开启 \"RikkaHub Phone Use\"</string>
+  <string name="assistant_page_local_tools_phone_use_service_stopped">无障碍服务已被系统停止，但系统设置里仍显示开启（部分手机在最近任务中划掉应用后会这样）。请将此开关关闭再打开以进入设置，然后把 \"RikkaHub Phone Use\" 关闭再重新打开。在最近任务中锁定 RikkaHub 并允许自启动，可以避免再次发生。</string>
+  <string name="assistant_page_local_tools_phone_use_restart_service">请在无障碍设置中将 \"RikkaHub Phone Use\" 关闭再重新打开</string>
   <string name="assistant_page_local_tools_phone_use_floating_window_required">请先开启后台悬浮窗</string>
   <string name="phone_use_accessibility_description">启用 Phone Use 工具后，允许 AI 助手读取屏幕并为您执行点按、滑动和文本输入。除非助手正在运行您请求的任务，否则不会执行任何操作。</string>
   <string name="setting_display_page_auto_compress_title">自动压缩上下文</string>
@@ -1929,8 +1931,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="quick_start_page_deepseek_api_desc">网页版账号和 API 是分开计费的：在 DeepSeek 开放平台创建 API Key 并充值，填进内置的 DeepSeek 提供商并添加模型，再到「通用」页把它设为默认模型。</string>
   <string name="quick_start_page_deepseek_get_key">获取 API Key</string>
   <string name="quick_start_page_deepseek_configure">配置 DeepSeek</string>
-  <string name="quick_start_card_title">还没有可用的模型</string>
-  <string name="quick_start_card_desc">RikkaHub 需要接入模型服务商才能聊天。跟着快速入门配置提供商和默认模型，也可以从 DeepSeek 迁移聊天记录。</string>
   <string name="setting_page_quick_start">快速入门</string>
   <string name="setting_page_quick_start_desc">一步步配置提供商和模型，或从 DeepSeek 迁移</string>
   <string name="deepseek_archive_assistant">DeepSeek 聊天记录</string>
@@ -1985,4 +1985,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_branch_tree_choose_path">选择包含这条消息的分支</string>
   <string name="chat_branch_tree_clear_search">清空搜索</string>
   <string name="chat_branch_tree_shared">%1$d 条分支共用</string>
+  <string name="setting_page_preferences_notification_battery_optimization">忽略电池优化</string>
+  <string name="setting_page_preferences_notification_battery_optimization_on">已允许。后台生成被系统中断的可能性更低</string>
+  <string name="setting_page_preferences_notification_battery_optimization_off">未允许。系统可能会为节省电量而停止后台生成</string>
 </resources>

@@ -51,7 +51,7 @@ git fetch --unshallow
 - Namespace：`me.rerere.rikkahub`。
 - 独立 applicationId：`me.rerere.rikkahub.context`。
 - Debug applicationId：`me.rerere.rikkahub.context.debug`。
-- 当前版本：`3.3.0-context.5`，versionCode 199。
+- 当前版本：`3.3.2-context.6`，versionCode 200。
 
 当前公开 APK 使用 Debug 签名。Release 构建可按 `app/build.gradle.kts` 的 signingConfig，在本机 `local.properties` 配置 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`，然后运行：
 

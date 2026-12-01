@@ -10,7 +10,7 @@
 
 ## 下載與文件
 
-- [下載 3.3.0-context.5 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.3.0-context.5)：Android 8.0 / API 26 以上，提供 ARM64 與通用版本，使用 Debug 簽章。
+- [下載 3.3.2-context.6 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.3.2-context.6)：Android 8.0 / API 26 以上，提供 ARM64 與通用版本，使用 Debug 簽章。
 - [完整介紹（簡體中文）](README.md) · [English](README_EN.md)
 - [使用指南（簡體中文）](docs/context-engineering/user-guide.zh-CN.md)
 - [建置指南](docs/context-engineering/build.md) · [Provider 說明](docs/context-engineering/provider-compatibility.md)

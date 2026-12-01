@@ -145,6 +145,7 @@ val appModule = module {
             folderRepository = get(),
             backgroundShellManager = get(),
             contextRequestStore = get(),
+            draftStore = get(),
         )
     }
 

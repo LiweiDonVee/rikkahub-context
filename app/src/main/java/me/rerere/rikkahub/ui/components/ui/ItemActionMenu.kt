@@ -40,13 +40,14 @@ data class ItemAction(
 fun ItemActionMenu(
     actions: List<ItemAction>,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         IconButton(onClick = { expanded = true }) {
             Icon(
                 imageVector = HugeIcons.MoreVertical,
-                contentDescription = stringResource(R.string.more_options),
+                contentDescription = contentDescription ?: stringResource(R.string.more_options),
             )
         }
         DropdownMenu(

@@ -182,7 +182,7 @@ fun ContextWorkbench(conversationId: Uuid, initialMessageId: Uuid, onDismiss: ()
                                                         }
                                                         add(ItemAction("从结果继续", HugeIcons.ArrowRight01, enabled = !busy) { preview(index, true) })
                                                     }
-                                                })
+                                                }, contentDescription = "${contextPartLabel(part)} · ${stringResource(R.string.more_options)}")
                                             } },
                                         )
                                     }

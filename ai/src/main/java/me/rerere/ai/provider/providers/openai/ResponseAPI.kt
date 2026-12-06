@@ -71,6 +71,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
+import java.io.EOFException
+import java.io.IOException
 import kotlin.time.Clock
 
 private const val TAG = "ResponseAPI"
@@ -143,7 +145,6 @@ class ResponseAPI(
             }
 
             val bodyStr = response.body.string()
-            Log.i(TAG, "generateText: $bodyStr")
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
             parseResponseOutput(bodyJson)
         }
@@ -174,8 +175,8 @@ class ResponseAPI(
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
+                trySend(chunk).onFailure {
+                    Log.w(TAG, "onEvent: chunk dropped")
                 }
             }
         }
@@ -197,12 +198,13 @@ class ResponseAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                close(providerFailure(response, t))
+                val errorResponse = response?.takeUnless { it.isSuccessful && t is IOException }
+                close(providerFailure(errorResponse, t))
             }
 
             override fun onClosed(eventSource: EventSource) {
-                sendChunks(decoder.onClosed())
-                close()
+                // Terminal events already close the flow. A bare EOF leaves this response unfinished.
+                close(EOFException("Responses stream ended before a terminal event"))
             }
         }
 
@@ -567,7 +569,6 @@ class ResponseAPI(
     }
 
     internal fun parseResponseOutput(jsonObject: JsonObject): TextGenerationResult {
-        println(jsonObject)
         val outputs = jsonObject["output"]?.jsonArray ?: error("output not found")
         val parts = arrayListOf<UIMessagePart>()
 

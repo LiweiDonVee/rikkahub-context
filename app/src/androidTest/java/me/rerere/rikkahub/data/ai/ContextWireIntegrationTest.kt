@@ -238,6 +238,7 @@ internal class LoopbackProvider(
     @Volatile var response: String,
     private val stream: Boolean = false,
     @Volatile var responseCode: Int = 200,
+    private val nextResponse: (() -> String)? = null,
     private val writeBody: (OutputStream, ByteArray) -> Unit = { output, body -> output.write(body) },
 ) : Closeable {
     private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -265,7 +266,7 @@ internal class LoopbackProvider(
                 }
                 requestLines.put(header.lineSequence().first())
                 bodies.put(bytes.toString(Charsets.UTF_8))
-                val reply = response.toByteArray(Charsets.UTF_8)
+                val reply = (nextResponse?.invoke() ?: response).toByteArray(Charsets.UTF_8)
                 val headers = "HTTP/1.1 $responseCode ${if (responseCode < 400) "OK" else "Provider rejected request"}\r\nContent-Type: ${if (stream) "text/event-stream" else "application/json"}\r\nContent-Length: ${reply.size}\r\nConnection: close\r\n\r\n"
                 client.getOutputStream().apply {
                     write(headers.toByteArray(Charsets.US_ASCII))

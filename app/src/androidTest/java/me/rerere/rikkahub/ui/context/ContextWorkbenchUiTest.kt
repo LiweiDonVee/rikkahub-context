@@ -29,6 +29,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -741,7 +742,47 @@ class ContextWorkbenchUiTest {
         assertEquals("openai_responses", completed.protocol)
         assertEquals("completed", completed.generationStatus)
         assertEquals(200, completed.responseCode)
-        return Json.parseToJsonElement(body).jsonObject
+        val sent = Json.parseToJsonElement(body).jsonObject
+        val archived = JsonInstant.decodeFromString<UIMessage>(service.contextRequestStore.response(completed.runId))
+        assertEquals(replyText, archived.toText())
+        assertEquals(sent["input"],
+            Json.parseToJsonElement(service.contextRequestStore.body(completed.id)).jsonObject["input"])
+        return sent
+    }
+
+    @Test fun rejectedNonStreamingResponseKeepsItsDetailsInApp() = runBlocking {
+        val previous = settings.awaitLoaded()
+        val marker = "synthetic-response-rejection-marker"
+        LoopbackProvider("""{"error":{"message":"$marker"}}""", responseCode = 400).use { server ->
+            val model = Model(modelId = "responses-error-fixture")
+            val provider = ProviderSetting.OpenAI(name = "Responses error loopback", baseUrl = server.baseUrl,
+                apiKey = "fixture", useResponseApi = true, models = listOf(model))
+            val assistant = Assistant(name = "Responses error fixture", chatModelId = model.id, streamOutput = false,
+                localTools = emptyList())
+            extraAssistants += assistant.id
+            settings.update { it.copy(providers = it.providers + provider, assistants = it.assistants + assistant,
+                enableAutoTitle = false, enableSuggestion = false, enableAutoCompress = false) }
+            try {
+                val target = extraConversation("Responses error target", assistant.id, listOf(UIMessage.user("Error fixture history")))
+                reopenReplayTarget(target, "Error fixture history")
+                setText("", "Send the response-error fixture")
+                click(instrumentation.targetContext.getString(R.string.send), waitForIdle = false)
+                receiveResponsesRequest(server)
+                val error = withTimeout(10_000) {
+                    service.errors.first { errors -> errors.any { it.conversationId == target.id } }
+                        .last { it.conversationId == target.id }
+                }
+                assertTrue(error.error.message.orEmpty().contains(marker))
+                service.dismissError(error.id)
+                val record = service.contextRequestStore.observe(target.id).first().single()
+                assertEquals(400, record.responseCode)
+                assertEquals("failed", record.generationStatus)
+            } finally {
+                settings.update { it.copy(providers = it.providers.filterNot { entry -> entry.id == provider.id },
+                    assistantId = previous.assistantId, enableAutoTitle = previous.enableAutoTitle,
+                    enableSuggestion = previous.enableSuggestion, enableAutoCompress = previous.enableAutoCompress) }
+            }
+        }
     }
 
     @Test fun upstreamComposerDraftsAreIsolatedAndRestoredAfterReopen() = runBlocking {
@@ -898,6 +939,183 @@ class ContextWorkbenchUiTest {
                 settings.update { it.copy(providers = it.providers.filterNot { entry -> entry.id == provider.id },
                     assistantId = previous.assistantId, enableAutoTitle = previous.enableAutoTitle,
                     enableSuggestion = previous.enableSuggestion, enableAutoCompress = previous.enableAutoCompress) }
+            }
+        }
+    }
+
+    @Test fun copiedBranchResumesAfterResponsesEndsWithoutTerminalEvent() = runBlocking {
+        resumeInterruptedCopiedBranch(truncateHttpBody = false)
+    }
+
+    @Test fun copiedBranchResumesAfterResponsesConnectionBreak() = runBlocking {
+        resumeInterruptedCopiedBranch(truncateHttpBody = true)
+    }
+
+    private suspend fun resumeInterruptedCopiedBranch(truncateHttpBody: Boolean) {
+        val previous = settings.awaitLoaded()
+        val model = Model(modelId = "responses-retry-fixture", abilities = listOf(ModelAbility.TOOL))
+        val partial = "Incomplete synthetic reply"
+        val recovered = "Recovered synthetic reply"
+        val followUp = "Use both copied results and write the fixture once."
+        val livePath = "/topics/retry-live.md"
+        val liveInput = """{"path":"$livePath","content":"Written once","if_version":"new"}"""
+        val liveCall = buildJsonObject {
+            put("type", "function_call")
+            put("call_id", "call_retry_live")
+            put("name", "memory_write")
+            put("arguments", liveInput)
+        }
+        fun toolEvent(eventType: String): String {
+            val event = buildJsonObject {
+                put("type", eventType)
+                put("output_index", 0)
+                put("item", JsonObject(liveCall + ("id" to JsonPrimitive("fc_retry_live"))))
+            }
+            return "event: $eventType\ndata: $event\n\n"
+        }
+        val callResponse = toolEvent("response.output_item.added") + toolEvent("response.output_item.done") +
+            responseCompleted("", model.modelId)
+        val firstFrame = responseTextDelta(partial)
+        val recoveryResponse = responseTextDelta(recovered) + responseCompleted(recovered, model.modelId)
+        val interruptedResponse = if (truncateHttpBody) firstFrame + responseCompleted(partial, model.modelId) else firstFrame
+        val responses = ArrayDeque(listOf(callResponse, interruptedResponse, recoveryResponse))
+        val breakConnection = CountDownLatch(1)
+        LoopbackProvider(response = recoveryResponse, stream = true, nextResponse = {
+            responses.removeFirstOrNull() ?: recoveryResponse
+        }, writeBody = { output, body ->
+            if (body.toString(Charsets.UTF_8) == interruptedResponse) {
+                output.write(firstFrame.toByteArray(Charsets.UTF_8))
+                output.flush()
+                breakConnection.await(25, TimeUnit.SECONDS)
+            } else {
+                output.write(body)
+            }
+        }).use { server ->
+            val provider = ProviderSetting.OpenAI(name = "Responses retry loopback", baseUrl = server.baseUrl,
+                apiKey = "fixture", useResponseApi = true, models = listOf(model))
+            val assistant = Assistant(name = "Responses retry fixture", chatModelId = model.id, streamOutput = true,
+                enableMemory = true, autoConsolidateMemory = false, localTools = emptyList())
+            val repo = GlobalContext.get().get<ConversationRepository>()
+            val memory = GlobalContext.get().get<MemoryRepository>()
+            val requestStore = service.contextRequestStore
+            extraAssistants += assistant.id
+            settings.update { it.copy(providers = it.providers + provider, assistants = it.assistants + assistant,
+                enableAutoTitle = false, enableSuggestion = false, enableAutoCompress = false,
+                networkSetting = it.networkSetting.copy(enableAutoRetry = false)) }
+            try {
+                val batch = Uuid.random()
+                val tools = listOf("alpha", "beta").map { key ->
+                    UIMessagePart.Tool("call_retry_copied_$key", "memory_write",
+                        """{"path":"/topics/retry-$key.md","content":"Copied $key","if_version":"new"}""",
+                        output = listOf(UIMessagePart.Text("""{"saved":"$key"}""")), toolBatchId = batch)
+                }
+                val archived = UIMessage(role = MessageRole.ASSISTANT,
+                    parts = listOf(UIMessagePart.Text("Transfer archived reply")) + tools + UIMessagePart.Text("Transfer after the tools"))
+                val (source, target) = seedBranchCopy(assistant.id, archived, UIMessage.assistant("Unselected source item"),
+                    " " + Uuid.random().toString().take(6))
+                val sourceBefore = repo.getConversationById(source.id)
+                val sourceTree = repo.getConversationTree(source.id)
+                val targetTree = repo.getConversationTree(target.id)
+                val sibling = targetTree.branches.single { it.active }.id
+                val selected = targetTree.branches.single { !it.active }.id
+                val siblingBefore = repo.getBranchConversation(target.id, sibling)!!.messageNodes
+
+                openBranchCopyPreview(source, target)
+                click("复制并打开目标")
+                waitFor { findText(target.title) != null && findText("Destination archived tail") != null }
+                reopenReplayTarget(target)
+                val targetBefore = repo.getConversationById(target.id)!!.messageNodes
+                val copiedIds = targetBefore[3].currentMessage.getTools().map { it.toolCallId }
+                assertEquals(2, copiedIds.toSet().size)
+                assertTrue(copiedIds.none { it.isBlank() || it in tools.map { tool -> tool.toolCallId } })
+                assertTrue(server.bodies.isEmpty())
+
+                setText("", followUp)
+                click(instrumentation.targetContext.getString(R.string.send), waitForIdle = false)
+                val first = receiveResponsesRequest(server)
+                assertStreamReplayInput(first, tools, copiedIds, followUp)
+                val interrupted = receiveResponsesRequest(server)
+                waitFor(waitForIdle = false) { findText(partial, substring = true) != null }
+                breakConnection.countDown()
+                withTimeout(12_000) { service.getGenerationJobStateFlow(target.id).first { it == null } }
+                val failedRecords = requestStore.observe(target.id).first()
+                assertEquals(2, failedRecords.size)
+                assertTrue("The interrupted run was archived as ${failedRecords.map { it.generationStatus }}",
+                    failedRecords.all { it.generationStatus == "failed" })
+                val failedReply = repo.getConversationById(target.id)!!.currentMessages.last()
+                assertEquals(partial, failedReply.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+                val liveTool = failedReply.getTools().single()
+                assertEquals("call_retry_live", liveTool.toolCallId)
+                assertNotNull(liveTool.startedAt)
+                assertNotNull(liveTool.finishedAt)
+                val storedFile = memory.getFiles(assistant.memoryId).single()
+                assertEquals(livePath, storedFile.path)
+                assertEquals("Written once", storedFile.content)
+                val expectedReplay = JsonArray(first.getValue("input").jsonArray + liveCall + buildJsonObject {
+                    put("type", "function_call_output")
+                    put("call_id", liveTool.toolCallId)
+                    put("output", (liveTool.output.single() as UIMessagePart.Text).text)
+                })
+                assertEquals(expectedReplay, interrupted["input"])
+
+                reopenReplayTarget(target, partial)
+                openMessageMenu(partial)
+                click("上下文工作台 / Inspector")
+                val moreOptions = instrumentation.targetContext.getString(R.string.more_options)
+                click("工具调用 · $moreOptions")
+                click("从结果继续", waitForIdle = false)
+                waitFor(waitForIdle = false) { findText("openai_responses") != null }
+                assertTrue(server.bodies.isEmpty())
+                click("确认发送", waitForIdle = false)
+                val retry = receiveResponsesRequest(server)
+                assertEquals(expectedReplay, retry["input"])
+                waitFor { findText(recovered, substring = true) != null }
+                withTimeout(12_000) { service.getGenerationJobStateFlow(target.id).first { it == null } }
+
+                val finalRecords = requestStore.observe(target.id).first()
+                assertEquals(3, finalRecords.size)
+                val completed = finalRecords.single { it.generationStatus == "completed" }
+                assertEquals(failedReply.id.toString(), completed.responseMessageId)
+                val archivedReply = JsonInstant.decodeFromString<UIMessage>(requestStore.response(completed.runId))
+                assertEquals(recovered, archivedReply.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+                val targetAfter = repo.getConversationById(target.id)!!.messageNodes
+                assertEquals(targetBefore, targetAfter.dropLast(2))
+                assertEquals(followUp, targetAfter[targetAfter.lastIndex - 1].currentMessage.toText())
+                val reply = targetAfter.last().currentMessage
+                assertEquals(failedReply.id, reply.id)
+                assertEquals(recovered, reply.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+                assertEquals(listOf(liveTool), reply.getTools())
+                assertEquals(listOf(storedFile), memory.getFiles(assistant.memoryId))
+                val finalBranches = repo.getConversationTree(target.id).branches
+                assertEquals(targetTree.branches.map { it.id }.toSet(), finalBranches.map { it.id }.toSet())
+                assertEquals(selected, finalBranches.single { it.active }.id)
+                assertEquals(siblingBefore, repo.getBranchConversation(target.id, sibling)!!.messageNodes)
+                assertEquals(sourceBefore, repo.getConversationById(source.id))
+                assertEquals(sourceTree, repo.getConversationTree(source.id))
+                assertNull(withContext(Dispatchers.IO) { server.bodies.poll(1, TimeUnit.SECONDS) })
+
+                val mode = if (truncateHttpBody) "transport-eof" else "missing-terminal"
+                val receipt = buildJsonObject {
+                    put("interruption", mode)
+                    put("initial_request", first)
+                    put("interrupted_request", interrupted)
+                    put("manual_retry_request", retry)
+                    put("interrupted_archive", "failed")
+                    put("manual_retry_archive", completed.generationStatus)
+                    put("same_reply_id", true)
+                    put("source_and_sibling_unchanged", true)
+                    put("new_tool_writes", 1)
+                    put("copied_tool_writes", 0)
+                }
+                File(instrumentation.targetContext.getExternalFilesDir(null), "responses-retry-$mode.json")
+                    .writeText(Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), receipt))
+            } finally {
+                breakConnection.countDown()
+                memory.deleteFilesOfAssistant(assistant.memoryId)
+                settings.update { it.copy(providers = it.providers.filterNot { entry -> entry.id == provider.id },
+                    assistantId = previous.assistantId, enableAutoTitle = previous.enableAutoTitle,
+                    enableSuggestion = previous.enableSuggestion, enableAutoCompress = previous.enableAutoCompress,
+                    networkSetting = previous.networkSetting) }
             }
         }
     }

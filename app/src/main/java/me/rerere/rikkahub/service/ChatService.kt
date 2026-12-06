@@ -578,7 +578,7 @@ class ChatService(
                 if (queued.reply == null) _generationDoneFlow.emit(conversationId)
             } catch (e: Exception) {
                 queued.reply?.completeExceptionally(e)
-                e.printStackTrace()
+                Log.w(TAG, "Sending message failed (${e.javaClass.simpleName})")
                 reportFailure(session, e, R.string.error_title_send_message)
             }
         }
@@ -930,7 +930,7 @@ class ChatService(
             // 兜底取消 Live Update 通知（生成开始前失败时上面的 finally 不会执行）
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             session.inbox.pause()
-            e.printStackTrace()
+            Log.w(TAG, "Generation failed (${e.javaClass.simpleName})")
             addError(e, conversationId, title = context.getString(R.string.error_title_generation))
             Logging.log(TAG, "runTurn: $e")
             Logging.log(TAG, e.stackTraceToString())
@@ -1034,7 +1034,7 @@ class ChatService(
                     expectedIncarnation = incarnation,
                 )
             }.onFailure {
-                it.printStackTrace()
+                Log.w(TAG, "Title generation failed (${it.javaClass.simpleName})")
                 addError(
                     error = it,
                     conversationId = conversationId,
@@ -1066,7 +1066,7 @@ class ChatService(
                     expectedIncarnation = incarnation,
                 )
             }.onFailure {
-                it.printStackTrace()
+                Log.w(TAG, "Suggestion generation failed (${it.javaClass.simpleName})")
             }
         }
     }

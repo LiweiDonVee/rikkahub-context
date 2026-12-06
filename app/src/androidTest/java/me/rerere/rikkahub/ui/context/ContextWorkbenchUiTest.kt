@@ -564,8 +564,8 @@ class ContextWorkbenchUiTest {
                 }
 
                 openBranchCopyPreview(source, target)
-                assertNotNull(findText("Fixture cached result", substring = true))
-                assertNotNull(findText("已略过 1 项", substring = true))
+                waitFor { findText("已略过 1 项", substring = true) != null }
+                revealText("Fixture cached result", substring = true)
                 checkReadOnly()
                 click("取消预览")
                 waitFor { findText("预览跨会话复制") == null }
@@ -665,11 +665,12 @@ class ContextWorkbenchUiTest {
                 assertTrue("The copied tools must never write their two files", memory.getFiles(assistant.memoryId).isEmpty())
                 openMessageMenu(replyText)
                 click("上下文工作台 / Inspector")
+                click("点按切换消息", substring = true)
+                revealText(replyText)
+                click(replyText)
                 click("请求记录")
-                waitFor {
-                    findText("completed · attempts=1", substring = true) != null &&
-                        findText("Request") != null && findText("归档回复") != null
-                }
+                waitFor { findText("completed · attempts=1", substring = true) != null && findText("Request") != null }
+                revealText("归档回复")
 
                 scenario?.close()
                 assertEquals(sourceHistory, service.switchConversationBranch(source.id, sourceBranch.id).currentMessages)
@@ -1248,6 +1249,17 @@ class ContextWorkbenchUiTest {
         val value = it.text?.toString() ?: it.contentDescription?.toString().orEmpty()
         if (substring) value.contains(text) else value == text
     }
+
+    private fun revealText(text: String, substring: Boolean = false) {
+        waitFor {
+            if (findText(text, substring)?.isVisibleToUser == true) return@waitFor true
+            findNode(instrumentation.uiAutomation.rootInActiveWindow) {
+                it.isVisibleToUser && it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
+            }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            false
+        }
+    }
+
     private fun waitFor(waitForIdle: Boolean = true, condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (!condition()) {

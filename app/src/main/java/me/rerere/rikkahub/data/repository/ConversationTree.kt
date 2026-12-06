@@ -4,6 +4,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.entity.ConversationBranchEntity
 import me.rerere.rikkahub.data.db.entity.ConversationPathEntity
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
+import me.rerere.rikkahub.utils.takeWithoutSplittingSurrogates
 
 data class ConversationTree(
     val links: List<ConversationPathEntity>,
@@ -48,4 +50,4 @@ internal fun UIMessage.branchLabel(): String =
             is UIMessagePart.Document -> part.fileName
             else -> null
         }
-    }?.take(120)?.trim().orEmpty()
+    }?.takeWithoutSplittingSurrogates(120)?.trim().orEmpty().replaceLoneSurrogates()

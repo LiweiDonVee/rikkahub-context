@@ -10,6 +10,10 @@ import me.rerere.rikkahub.data.db.entity.ContextRequestBodyEntity
 import me.rerere.rikkahub.data.db.entity.ContextRequestEntity
 import me.rerere.rikkahub.data.db.entity.ContextRequestSummary
 import me.rerere.rikkahub.data.db.entity.ContextResponseBodyEntity
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
+import me.rerere.rikkahub.utils.sqliteTextChunks
+
+private const val ARCHIVE_CHUNK_LENGTH = 64 * 1024
 
 @Dao
 abstract class ContextRequestDAO {
@@ -62,8 +66,10 @@ abstract class ContextRequestDAO {
         fileUrls: String = "[]"
     ) {
         if (response != null && requestCount(runId) > 0 && responseChunks(runId).isEmpty()) {
-            insertResponseChunks(response.chunked(64 * 1024).mapIndexed { index, content ->
-                ContextResponseBodyEntity(runId, conversationId, index, content, if (index == 0) fileUrls else "[]")
+            insertResponseChunks(response.sqliteTextChunks(ARCHIVE_CHUNK_LENGTH).mapIndexed { index, content ->
+                ContextResponseBodyEntity(
+                    runId, conversationId, index, content, if (index == 0) fileUrls.replaceLoneSurrogates() else "[]",
+                )
             })
         }
         finish(runId, status)
@@ -95,9 +101,8 @@ abstract class ContextRequestDAO {
     open suspend fun save(request: ContextRequestEntity, body: String) {
         insert(request)
         insertChunks(
-            body.chunked(
-                64 * 1024
-            ).mapIndexed { index, content -> ContextRequestBodyEntity(request.id, index, content) }
+            body.sqliteTextChunks(ARCHIVE_CHUNK_LENGTH)
+                .mapIndexed { index, content -> ContextRequestBodyEntity(request.id, index, content) }
         )
     }
 }

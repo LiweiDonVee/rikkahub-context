@@ -31,12 +31,17 @@ import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.db.fts.MessageSearchSort
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.model.ContextConversationSort
 import me.rerere.rikkahub.data.model.ContextInsertionPosition
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.data.model.ContextConversationSort
+import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.insertContextNodes
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.decodeSqliteJson
+import me.rerere.rikkahub.utils.decodeSqliteJsonOrNull
+import me.rerere.rikkahub.utils.encodeSqliteJson
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import java.time.Instant
 import kotlin.uuid.Uuid
 
@@ -359,9 +364,15 @@ class ConversationRepository(
             conversation.messageNodes.forEachIndexed { position, node ->
                 currentIds.add(node.id)
                 val before = indexed[node.id]
-                val changedMessages = before?.value?.messages != node.messages
-                if (changedMessages || before?.value?.selectIndex != node.selectIndex) {
-                    writes.add(node.toEntity(id, position))
+                val messagesDiffer = before?.value?.messages != node.messages
+                val selectionChanged = before?.value?.selectIndex != node.selectIndex
+                val encoded = if (messagesDiffer || selectionChanged) JsonInstant.encodeToString(node.messages) else null
+                val safeMessages = encoded?.replaceLoneSurrogates()
+                // A reloaded node already contains the durable representation.
+                val changedMessages = messagesDiffer && (before == null || safeMessages === encoded ||
+                    safeMessages != encodeSqliteJson(before.value.messages))
+                if (safeMessages != null && (changedMessages || selectionChanged)) {
+                    writes.add(node.toEntity(id, position, safeMessages))
                 } else if (active == null && before != null && before.index != position) {
                     messageNodeDAO.updatePosition(node.id.toString(), position)
                 }
@@ -681,38 +692,39 @@ class ConversationRepository(
     suspend fun searchMessagesOfAssistants(keyword: String, assistantIds: Set<Uuid>) =
         messageFtsManager.search(keyword, MessageSearchSort.RELEVANCE, assistantIds.map { it.toString() })
 
-    suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) {
-        messageFtsManager.deleteAll()
-        val allIds = conversationDAO.getAllIds()
-        val total = allIds.size
-        allIds.forEachIndexed { index, id ->
-            val entity = conversationDAO.getConversationById(id) ?: return@forEachIndexed
-            val nodes = messageNodeDAO.getIds(id).chunked(64).flatMap { ids ->
-                messageNodeDAO.getByIds(ids).map { it.toModel(emptySet()) }
+    suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) =
+        database.withTransaction {
+            messageFtsManager.deleteAll()
+            val allIds = conversationDAO.getAllIds()
+            allIds.forEachIndexed { index, id ->
+                // Index usable rows without changing any stored messages or branch paths.
+                for (ids in messageNodeDAO.getIds(id).chunked(64)) {
+                    val nodes = messageNodeDAO.getByIds(ids).mapNotNull { entity ->
+                        decodeSqliteJsonOrNull<List<UIMessage>>(entity.messages)?.let { entity.toModel(emptySet(), it) }
+                    }
+                    messageFtsManager.appendNodes(id, nodes)
+                }
+                onProgress(index + 1, allIds.size)
             }
-            val conversation = conversationEntityToConversation(entity, nodes)
-            messageFtsManager.indexConversation(conversation)
-            onProgress(index + 1, total)
         }
-    }
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
         require(conversation.messageNodes.none { it.messages.any { message -> message.hasBase64Part() } })
         return ConversationEntity(
             id = conversation.id.toString(),
-            title = conversation.title,
+            title = conversation.title.replaceLoneSurrogates(),
             nodes = "[]", // nodes 现在存储在单独的表中
             createAt = conversation.createAt.toEpochMilli(),
             updateAt = conversation.updateAt.toEpochMilli(),
             assistantId = conversation.assistantId.toString(),
-            chatSuggestions = JsonInstant.encodeToString(conversation.chatSuggestions),
+            chatSuggestions = encodeSqliteJson(conversation.chatSuggestions),
             isPinned = conversation.isPinned,
-            customSystemPrompt = conversation.customSystemPrompt ?: "",
+            customSystemPrompt = conversation.customSystemPrompt.orEmpty().replaceLoneSurrogates(),
             modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
-            workspaceCwd = conversation.workspaceCwd ?: "",
+            workspaceCwd = conversation.workspaceCwd.orEmpty().replaceLoneSurrogates(),
             folderId = conversation.folderId?.toString() ?: "",
-            config = conversation.config?.let { JsonInstant.encodeToString(it) } ?: "",
+            config = conversation.config?.let { encodeSqliteJson(it) }.orEmpty(),
         )
     }
 
@@ -727,14 +739,14 @@ class ConversationRepository(
             createAt = Instant.ofEpochMilli(conversationEntity.createAt),
             updateAt = Instant.ofEpochMilli(conversationEntity.updateAt),
             assistantId = Uuid.parse(conversationEntity.assistantId),
-            chatSuggestions = JsonInstant.decodeFromString(conversationEntity.chatSuggestions),
+            chatSuggestions = decodeSqliteJson(conversationEntity.chatSuggestions),
             isPinned = conversationEntity.isPinned,
             customSystemPrompt = conversationEntity.customSystemPrompt.ifEmpty { null },
             modeInjectionIds = JsonInstant.decodeFromString(conversationEntity.modeInjectionIds),
             lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
-            config = conversationEntity.config.ifEmpty { null }?.let { JsonInstant.decodeFromString(it) },
+            config = conversationEntity.config.ifEmpty { null }?.let { decodeSqliteJson<ConversationConfig>(it) },
         )
     }
 
@@ -765,25 +777,25 @@ class ConversationRepository(
     suspend fun updateConversationConfig(conversation: Conversation) {
         conversationDAO.updateConfig(
             id = conversation.id.toString(),
-            config = conversation.config?.let { JsonInstant.encodeToString(it) } ?: "",
+            config = conversation.config?.let { encodeSqliteJson(it) }.orEmpty(),
             modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
-            workspaceCwd = conversation.workspaceCwd ?: "",
+            workspaceCwd = conversation.workspaceCwd.orEmpty().replaceLoneSurrogates(),
         )
     }
 
     suspend fun updateTitle(conversationId: Uuid, title: String) {
-        conversationDAO.updateTitle(conversationId.toString(), title)
+        conversationDAO.updateTitle(conversationId.toString(), title.replaceLoneSurrogates())
     }
 
     suspend fun updateCustomSystemPrompt(conversationId: Uuid, customSystemPrompt: String?) {
-        conversationDAO.updateCustomSystemPrompt(conversationId.toString(), customSystemPrompt ?: "")
+        conversationDAO.updateCustomSystemPrompt(conversationId.toString(), customSystemPrompt.orEmpty().replaceLoneSurrogates())
     }
 
     suspend fun updateChatSuggestions(conversationId: Uuid, chatSuggestions: List<String>) {
         conversationDAO.updateChatSuggestions(
             id = conversationId.toString(),
-            chatSuggestions = JsonInstant.encodeToString(chatSuggestions),
+            chatSuggestions = encodeSqliteJson(chatSuggestions),
         )
     }
 
@@ -856,18 +868,25 @@ class ConversationRepository(
         }
     }
 
-    private fun MessageNodeEntity.toModel(favoriteNodeIds: Set<String>): MessageNode = MessageNode(
+    private fun MessageNodeEntity.toModel(
+        favoriteNodeIds: Set<String>,
+        decodedMessages: List<UIMessage> = decodeSqliteJson(messages),
+    ): MessageNode = MessageNode(
         id = Uuid.parse(id),
-        messages = JsonInstant.decodeFromString<List<UIMessage>>(messages),
+        messages = decodedMessages,
         selectIndex = selectIndex,
         isFavorite = id in favoriteNodeIds,
     )
 
-    private fun MessageNode.toEntity(conversationId: String, index: Int) = MessageNodeEntity(
+    private fun MessageNode.toEntity(
+        conversationId: String,
+        index: Int,
+        encodedMessages: String = encodeSqliteJson(messages),
+    ) = MessageNodeEntity(
         id = id.toString(),
         conversationId = conversationId,
         nodeIndex = index,
-        messages = JsonInstant.encodeToString(messages),
+        messages = encodedMessages,
         selectIndex = selectIndex,
     )
 

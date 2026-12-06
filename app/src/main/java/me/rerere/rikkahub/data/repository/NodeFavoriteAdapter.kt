@@ -7,6 +7,8 @@ import me.rerere.rikkahub.data.model.NodeFavoriteRef
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.model.buildFavoritePreview
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.decodeSqliteJsonOrNull
+import me.rerere.rikkahub.utils.encodeSqliteJson
 
 object NodeFavoriteAdapter : FavoriteAdapter<NodeFavoriteTarget> {
     override val type: FavoriteType = FavoriteType.NODE
@@ -38,7 +40,7 @@ object NodeFavoriteAdapter : FavoriteAdapter<NodeFavoriteTarget> {
             refKey = buildRefKey(target),
             refJson = JsonInstant.encodeToString(ref),
             snapshotJson = "",
-            metaJson = JsonInstant.encodeToString(meta),
+            metaJson = encodeSqliteJson(meta),
             createdAt = existing?.createdAt ?: now,
             updatedAt = now,
         )
@@ -54,8 +56,6 @@ object NodeFavoriteAdapter : FavoriteAdapter<NodeFavoriteTarget> {
     fun decodeMeta(entity: FavoriteEntity): FavoriteMeta? {
         if (entity.type != type.value) return null
         val rawMeta = entity.metaJson ?: return null
-        return runCatching {
-            JsonInstant.decodeFromString<FavoriteMeta>(rawMeta)
-        }.getOrNull()
+        return decodeSqliteJsonOrNull<FavoriteMeta>(rawMeta)
     }
 }

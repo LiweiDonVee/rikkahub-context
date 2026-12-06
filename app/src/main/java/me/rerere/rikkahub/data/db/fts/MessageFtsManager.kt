@@ -10,6 +10,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
+import me.rerere.rikkahub.utils.takeWithoutSplittingSurrogates
 import java.time.Instant
 
 data class MessageSearchResult(
@@ -261,4 +263,5 @@ private fun Char.isAsciiLetterOrDigit(): Boolean = this in 'a'..'z' || this in '
 private fun UIMessage.extractFtsText(): String =
     parts.filterIsInstance<UIMessagePart.Text>()
         .joinToString("\n") { it.text }
-        .take(10_000)
+        .takeWithoutSplittingSurrogates(10_000)
+        .replaceLoneSurrogates()

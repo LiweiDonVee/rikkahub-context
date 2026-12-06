@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.utils.takeWithoutSplittingSurrogates
 import kotlin.uuid.Uuid
 
 @Serializable
@@ -47,7 +48,7 @@ fun UIMessage.buildFavoritePreview(maxLength: Int = 160): String {
         .joinToString("\n") { it.text.trim() }
         .trim()
     if (plainText.isNotBlank()) {
-        return plainText.take(maxLength)
+        return plainText.takeWithoutSplittingSurrogates(maxLength)
     }
     return when (role) {
         MessageRole.USER -> "[User Message]"

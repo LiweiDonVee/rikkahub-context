@@ -71,7 +71,6 @@ import me.rerere.rikkahub.ui.components.message.ChatMessage
 import me.rerere.rikkahub.ui.hooks.rememberCustomTtsState
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantPresetMessages
 import me.rerere.rikkahub.ui.pages.chat.ConversationBranchComparisonSheet
-import me.rerere.rikkahub.ui.pages.chat.ConversationBranchSheet
 import me.rerere.rikkahub.ui.pages.chat.ConversationQuestionsSheet
 import me.rerere.rikkahub.ui.theme.ColorMode
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
@@ -187,25 +186,22 @@ class ContextWorkbenchUiTest {
         service.createConversationBranch(conversationId, secondPath.id)
         service.insertContextMessages(conversationId, ContextInsertionPosition.End, listOf(UIMessage.assistant("Short interpretation")))
         val repository = GlobalContext.get().get<ConversationRepository>()
-        val tree = repository.getConversationTree(conversationId)
-        var selection by mutableStateOf<Pair<String, Uuid>?>(null)
-        show {
-            val scope = rememberCoroutineScope()
-            val current by service.getConversationFlow(conversationId).collectAsState()
-            if (selection == null) ConversationBranchSheet(
-                conversation = current,
-                onDismiss = {},
-                loadTree = { repository.getConversationTree(conversationId) },
-                findMessages = { repository.searchConversationMessages(conversationId, it) },
-                onSelect = { branchId, nodeId ->
-                    if (branchId != null && nodeId != null) scope.launch {
-                        service.switchConversationBranch(conversationId, branchId)
-                        selection = branchId to nodeId
-                    }
-                },
-            )
-        }
         val res = instrumentation.targetContext
+        scenario = ActivityScenario.launch(conversationIntent(res, conversationId.toString()))
+        waitFor { findText("Short interpretation") != null && findText("Context UI fixture") != null }
+        val tree = repository.getConversationTree(conversationId)
+        val title = Rect().also { findText("Context UI fixture")!!.getBoundsInScreen(it) }
+        waitFor {
+            val menu = findNode(instrumentation.uiAutomation.rootInActiveWindow) {
+                if (it.contentDescription?.toString() != res.getString(R.string.more_options) || !it.isVisibleToUser) return@findNode false
+                val bounds = Rect().also(it::getBoundsInScreen)
+                bounds.centerY() in title.top..title.bottom
+            } ?: return@waitFor false
+            var action = menu
+            while (!action.isClickable && action.parent != null) action = action.parent
+            action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        click(res.getString(R.string.chat_branch_tree_title))
         val active = res.getString(R.string.chat_branch_tree_current_path, res.getString(R.string.chat_branch_tree_path, 3))
         waitFor { findText(active, substring = true) != null && findText("Detailed interpretation", substring = true) != null }
         screenshot("context-branch-visual-tree.png")
@@ -217,10 +213,12 @@ class ContextWorkbenchUiTest {
         assertEquals(tree, repository.getConversationTree(conversationId))
         screenshot("context-branch-visual-search.png")
         click(res.getString(R.string.chat_branch_tree_path, 1))
-        waitFor { selection != null }
-        assertEquals(tree.branches.first().id, selection!!.first)
-        assertEquals(repository.getConversationById(conversationId)!!.messageNodes.first().id, selection!!.second)
+        waitFor {
+            findText("Original research outline") != null && findText(res.getString(R.string.chat_branch_tree_search)) == null
+        }
+        assertEquals(tree.branches.first().id, repository.getConversationTree(conversationId).branches.single { it.active }.id)
         assertEquals(listOf(question, original), repository.getConversationById(conversationId)!!.currentMessages)
+        assertTrue(service.contextRequestStore.observe(conversationId).first().isEmpty())
     }
 
     @Test fun messageMenuOpensAStandaloneForkWithItsOwnHistory() = runBlocking {
@@ -665,6 +663,13 @@ class ContextWorkbenchUiTest {
                 val targetBody = sendReplayFollowUp(target.id, followUp, replyText, server)
                 assertEquals(copiedTools, repo.getConversationById(target.id)!!.currentMessages.single { it.id == copied.id }.getTools())
                 assertTrue("The copied tools must never write their two files", memory.getFiles(assistant.memoryId).isEmpty())
+                openMessageMenu(replyText)
+                click("上下文工作台 / Inspector")
+                click("请求记录")
+                waitFor {
+                    findText("completed · attempts=1", substring = true) != null &&
+                        findText("Request") != null && findText("归档回复") != null
+                }
 
                 scenario?.close()
                 assertEquals(sourceHistory, service.switchConversationBranch(source.id, sourceBranch.id).currentMessages)
@@ -713,6 +718,7 @@ class ContextWorkbenchUiTest {
                     put("source_requests", 1)
                     put("target_requests", 1)
                     put("memory_files_created", 0)
+                    put("target_archive_visible_in_workbench", true)
                     put("mock_reply", replyText)
                     put("source_body", sourceBody)
                     put("target_body", targetBody)

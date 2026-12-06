@@ -24,8 +24,8 @@ android {
         applicationId = "me.rerere.rikkahub.context"
         minSdk = 26
         targetSdk = 37
-        versionCode = 200
-        versionName = "3.3.2-context.6"
+        versionCode = 201
+        versionName = "3.3.4-context.7"
         buildConfigField("String", "UPDATE_FEED_URL", "\"\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

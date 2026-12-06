@@ -135,6 +135,7 @@ internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
     val lastNodeIndex by remember { derivedStateOf { currentNodes.lastIndex } }
     val peekPx = with(LocalDensity.current) { AnchorPeekHeight.roundToPx() }
     val currentPeekPx by rememberUpdatedState(peekPx)
+
     // 锚点 item 停在顶部时的滚动偏移：消息超过露出高度的部分滚到上面去
     fun anchorOffset() = (anchorMessageHeight - currentPeekPx).coerceAtLeast(0)
 
@@ -179,7 +180,14 @@ internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
     }
 
     LaunchedEffect(listState) {
-        snapshotFlow { AnchorLayout(listState.layoutInfo, anchorIndex, lastNodeIndex, anchorOffset()) }.collect { layout ->
+        snapshotFlow {
+            AnchorLayout(
+                listState.layoutInfo,
+                anchorIndex,
+                lastNodeIndex,
+                anchorOffset()
+            )
+        }.collect { layout ->
             val (info, index, lastIndex, offset) = layout
             if (index < 0 || lastIndex < index) {
                 minHeight.intValue = 0

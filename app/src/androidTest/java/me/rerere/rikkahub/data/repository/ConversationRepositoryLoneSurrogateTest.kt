@@ -88,12 +88,21 @@ class ConversationRepositoryLoneSurrogateTest {
         open()
 
         val active = checkNotNull(repository.getConversationById(source.id))
-        assertEquals(listOf(root.currentMessage.id, alternate.id, activeTip.currentMessage.id), active.currentMessages.map { it.id })
+        assertEquals(
+            listOf(root.currentMessage.id, alternate.id, activeTip.currentMessage.id),
+            active.currentMessages.map { it.id }
+        )
         val previous = checkNotNull(repository.getBranchConversation(source.id, oldBranch.id))
         assertEquals(listOf(root.id, versions.id, previousTip.id), previous.messageNodes.map { it.id })
-        assertEquals(listOf(root.currentMessage.id, legacy.id, previousTip.currentMessage.id), previous.currentMessages.map { it.id })
+        assertEquals(
+            listOf(root.currentMessage.id, legacy.id, previousTip.currentMessage.id),
+            previous.currentMessages.map { it.id }
+        )
         assertEquals(listOf(legacy, alternate), previous.messageNodes[1].messages)
-        assertEquals(legacy.toText(), repository.switchConversationBranch(source.id, oldBranch.id).currentMessages[1].toText())
+        assertEquals(
+            legacy.toText(),
+            repository.switchConversationBranch(source.id, oldBranch.id).currentMessages[1].toText()
+        )
         repository.switchConversationBranch(source.id, activeBranch.id)
         assertEquals(tree, repository.getConversationTree(source.id))
 
@@ -142,15 +151,25 @@ class ConversationRepositoryLoneSurrogateTest {
         assertEquals("Title 🐢", NodeFavoriteAdapter.decodeMeta(saved)?.title)
 
         val id = input.id.toString()
-        database.conversationDao().updateChatSuggestions(id, JsonInstant.encodeToString(listOf("old 👜", "legacy \uD83D")))
+        database.conversationDao().updateChatSuggestions(
+            id,
+            JsonInstant.encodeToString(listOf("old 👜", "legacy \uD83D"))
+        )
         database.conversationDao().updateConfig(
-            id, JsonInstant.encodeToString(config), "[]", "[]", "",
+            id,
+            JsonInstant.encodeToString(config),
+            "[]",
+            "[]",
+            "",
         )
         val repaired = checkNotNull(repository.getConversationById(input.id))
         assertEquals(listOf("old 👜", "legacy \uFFFD"), repaired.chatSuggestions)
         assertEquals(setOf("skill\uFFFD", "valid 👜"), repaired.config?.enabledSkills)
         favorites.upsert(saved.copy(metaJson = JsonInstant.encodeToString(FavoriteMeta(previewText = "old 🐢 \uD83D"))))
-        assertEquals("old 🐢 \uFFFD", NodeFavoriteAdapter.decodeMeta(checkNotNull(favorites.getByRefKey(saved.refKey)))?.previewText)
+        assertEquals(
+            "old 🐢 \uFFFD",
+            NodeFavoriteAdapter.decodeMeta(checkNotNull(favorites.getByRefKey(saved.refKey)))?.previewText
+        )
     }
 
     @Test
@@ -165,7 +184,15 @@ class ConversationRepositoryLoneSurrogateTest {
 
         val prefix = "{\"model\":\"fixture\",\"input\":\""
         val requestBody = prefix + "x".repeat(chunkLength - 1 - prefix.length) + "🐢 tail\"}"
-        val control = store.control(conversationId, runId, reply.id, "fixture", emptyList(), ContextSelection(), emptyList())
+        val control = store.control(
+            conversationId,
+            runId,
+            reply.id,
+            "fixture",
+            emptyList(),
+            ContextSelection(),
+            emptyList()
+        )
         assertEquals(requestBody, control.prepare("openai_responses", "http://127.0.0.1/v1/responses", requestBody))
         val request = store.observe(conversationId).first().single()
         val digest = MessageDigest.getInstance("SHA-256").digest(requestBody.toByteArray(Charsets.UTF_8))
@@ -176,7 +203,9 @@ class ConversationRepositoryLoneSurrogateTest {
         val textMarker = "\"text\":\""
         val textStart = JsonInstant.encodeToString(reply).indexOf(textMarker) + textMarker.length
         assertTrue(textStart >= textMarker.length)
-        val replyWithText = reply.copy(parts = listOf(UIMessagePart.Text("x".repeat(chunkLength - 1 - textStart) + "👜 tail")))
+        val replyWithText = reply.copy(
+            parts = listOf(UIMessagePart.Text("x".repeat(chunkLength - 1 - textStart) + "👜 tail"))
+        )
         store.finish(runId, conversationId, "completed", replyWithText)
         assertEquals(JsonInstant.encodeToString(replyWithText), store.response(runId.toString()))
         assertEquals(chunkLength - 1, dao.responseChunks(runId.toString()).first().length)

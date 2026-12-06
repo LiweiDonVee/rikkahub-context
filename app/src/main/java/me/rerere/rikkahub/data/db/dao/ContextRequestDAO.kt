@@ -68,7 +68,11 @@ abstract class ContextRequestDAO {
         if (response != null && requestCount(runId) > 0 && responseChunks(runId).isEmpty()) {
             insertResponseChunks(response.sqliteTextChunks(ARCHIVE_CHUNK_LENGTH).mapIndexed { index, content ->
                 ContextResponseBodyEntity(
-                    runId, conversationId, index, content, if (index == 0) fileUrls.replaceLoneSurrogates() else "[]",
+                    runId,
+                    conversationId,
+                    index,
+                    content,
+                    if (index == 0) fileUrls.replaceLoneSurrogates() else "[]",
                 )
             })
         }

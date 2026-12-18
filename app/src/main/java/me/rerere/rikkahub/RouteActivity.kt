@@ -88,6 +88,7 @@ import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantLocalToolPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantMcpPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantMemoryPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantPromptPage
+import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantRoleplayPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantRequestPage
 import me.rerere.rikkahub.ui.pages.backup.BackupPage
 import me.rerere.rikkahub.ui.pages.chat.ChatPage
@@ -395,6 +396,10 @@ class RouteActivity : ComponentActivity() {
                                 AssistantPromptPage(key.id)
                             }
 
+                            entry<Screen.AssistantRoleplay> { key ->
+                                AssistantRoleplayPage(key.id)
+                            }
+
                             entry<Screen.AssistantMemory> { key ->
                                 AssistantMemoryPage(key.id)
                             }
@@ -684,6 +689,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data class AssistantPrompt(val id: String) : Screen
+
+    @Serializable
+    data class AssistantRoleplay(val id: String) : Screen
 
     @Serializable
     data class AssistantMemory(val id: String) : Screen

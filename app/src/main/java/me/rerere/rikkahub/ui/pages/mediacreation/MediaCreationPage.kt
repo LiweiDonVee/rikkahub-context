@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -78,7 +79,9 @@ import me.rerere.hugeicons.stroke.CheckList
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Download01
 import me.rerere.hugeicons.stroke.ImageToVideo
-import me.rerere.hugeicons.stroke.Settings03
+import me.rerere.hugeicons.stroke.Image02
+import me.rerere.hugeicons.stroke.Video01
+import me.rerere.mediagen.model.MediaKind
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.model.MediaCreationNode
@@ -102,7 +105,7 @@ fun MediaCreationPage(id: String) {
     val navController = LocalNavController.current
     val toaster = LocalToaster.current
 
-    val settings by vm.settings.collectAsStateWithLifecycle()
+    val catalog by vm.catalog.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
     val draft by vm.draft.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
@@ -111,6 +114,7 @@ fun MediaCreationPage(id: String) {
     val selectedNodes by vm.selectedNodes.collectAsStateWithLifecycle()
     val nodes = vm.nodes.collectAsLazyPagingItems()
 
+    var showModels by remember { mutableStateOf(false) }
     var showUploadDialog by remember { mutableStateOf(false) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
@@ -205,8 +209,7 @@ fun MediaCreationPage(id: String) {
                     nodes = nodes,
                     editingNodeId = draft.editingNodeId,
                     selectedNodes = selectedNodes,
-                    hasModels = settings.mediaGenerationProviders.any { it.models.isNotEmpty() },
-                    onOpenMediaSettings = { navController.navigate(Screen.SettingMedia) },
+                    kind = selection?.model?.kind,
                 )
             }
             val selected = selectedNodes
@@ -219,16 +222,42 @@ fun MediaCreationPage(id: String) {
                 )
             } else {
                 MediaCreationComposer(
+                    modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 800.dp),
                     vm = vm,
                     draft = draft,
                     selection = selection,
-                    providers = settings.mediaGenerationProviders,
+                    onOpenModels = { showModels = true },
                     recentOutputs = recentOutputs,
                     uploadConfigured = uploadConfigured,
                     onOpenMediaSettings = { navController.navigate(Screen.SettingMedia) },
                 )
             }
         }
+    }
+
+    if (showModels) {
+        MediaModelSheet(
+            groups = catalog?.groups.orEmpty(),
+            selectedModelId = draft.modelId,
+            onSelect = {
+                vm.selectModel(it)
+                showModels = false
+            },
+            loadModels = vm::discover,
+            onSelectRemote = { group, model ->
+                vm.selectRemote(group, model)
+                showModels = false
+            },
+            onManageProviders = {
+                showModels = false
+                navController.navigate(Screen.SettingProvider)
+            },
+            onManageMedia = {
+                showModels = false
+                navController.navigate(Screen.SettingMedia)
+            },
+            onDismiss = { showModels = false },
+        )
     }
 
     session?.takeIf { renaming }?.let { current ->
@@ -277,8 +306,7 @@ private fun MediaCreationTimeline(
     nodes: LazyPagingItems<MediaCreationNode>,
     editingNodeId: Uuid?,
     selectedNodes: Set<Uuid>?,
-    hasModels: Boolean,
-    onOpenMediaSettings: () -> Unit,
+    kind: MediaKind?,
 ) {
     val listState = rememberLazyListState()
 
@@ -299,7 +327,7 @@ private fun MediaCreationTimeline(
     }
 
     if (nodes.loadState.refresh is LoadState.NotLoading && nodes.itemCount == 0) {
-        TimelineEmpty(hasModels = hasModels, onOpenMediaSettings = onOpenMediaSettings)
+        TimelineEmpty(kind)
         return
     }
 
@@ -344,64 +372,58 @@ private fun LazyPagingItems<MediaCreationNode>.newestId(): Uuid? =
     if (itemCount > 0) peek(0)?.id else null
 
 @Composable
-private fun TimelineEmpty(
-    hasModels: Boolean,
-    onOpenMediaSettings: () -> Unit,
-) {
+private fun TimelineEmpty(kind: MediaKind?) {
+    val (icon, title, hint) = when (kind) {
+        MediaKind.IMAGE -> Triple(
+            HugeIcons.Image02,
+            R.string.media_composer_image_title,
+            R.string.media_composer_image_hint,
+        )
+        MediaKind.VIDEO -> Triple(
+            HugeIcons.Video01,
+            R.string.media_composer_video_title,
+            R.string.media_composer_video_hint,
+        )
+        null -> Triple(
+            HugeIcons.ImageToVideo,
+            R.string.media_composer_start_title,
+            R.string.media_composer_start_hint,
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            // 键盘弹出后高度不够时可以滚动，不至于被裁掉
             .verticalScroll(rememberScrollState())
-            .padding(32.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
-                .padding(bottom = 12.dp)
-                .size(112.dp)
-                .background(
-                    color = if (hasModels) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    shape = (if (hasModels) MaterialShapes.Flower else MaterialShapes.Cookie4Sided).toShape(),
-                ),
+                .padding(bottom = 8.dp)
+                .size(88.dp)
+                .background(MaterialTheme.colorScheme.primaryContainer, MaterialShapes.Flower.toShape()),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = if (hasModels) HugeIcons.ImageToVideo else HugeIcons.Settings03,
+                imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = if (hasModels) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                modifier = Modifier.size(36.dp),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
-        if (hasModels) {
-            Text(
-                text = stringResource(R.string.media_creation_page_empty_hint),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        } else {
-            Text(
-                text = stringResource(R.string.media_creation_page_no_providers),
-                style = MaterialTheme.typography.titleMediumEmphasized,
-                textAlign = TextAlign.Center,
-            )
-            Button(
-                onClick = onOpenMediaSettings,
-                shapes = ButtonDefaults.shapes(),
-            ) {
-                Text(stringResource(R.string.media_creation_page_go_configure))
-            }
-        }
+        Text(
+            text = stringResource(title),
+            style = MaterialTheme.typography.headlineSmallEmphasized,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = stringResource(hint),
+            modifier = Modifier.widthIn(max = 400.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 

@@ -7,14 +7,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.ai.context.ContextExclusion
 import me.rerere.ai.context.ContextMessageState
-import me.rerere.ai.context.inspectReasoningDelivery
 import me.rerere.ai.context.ContextSelection
 import me.rerere.ai.context.ContextSource
+import me.rerere.ai.context.inspectReasoningDelivery
 import me.rerere.ai.provider.RequestControl
 import me.rerere.ai.provider.sanitizeRequest
 import me.rerere.ai.provider.sanitizedEndpoint
@@ -31,7 +31,16 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.uuid.Uuid
 
-data class RequestReview(val protocol: String, val endpoint: String, val body: String, val purpose: String = "chat", val notices: List<String> = emptyList())
+internal const val TAVERN_WORLD_INFO_SOURCE = "tavern_world_info"
+
+data class RequestReview(
+    val protocol: String,
+    val endpoint: String,
+    val body: String,
+    val purpose: String = "chat",
+    val notices: List<String> = emptyList(),
+    val worldInfo: List<String> = emptyList(),
+)
 
 /** A one-shot review of the first request. Retries and later provider continuation requests are recorded separately. */
 class RequestReviewGate {
@@ -48,13 +57,20 @@ class RequestReviewGate {
     var cancelRun: () -> Unit = {}
     internal var onMainApproved: suspend () -> Unit = {}
 
-    suspend fun review(protocol: String, endpoint: String, body: String, purpose: String = "chat", notices: List<String> = emptyList()): String {
+    suspend fun review(
+        protocol: String,
+        endpoint: String,
+        body: String,
+        purpose: String = "chat",
+        notices: List<String> = emptyList(),
+        worldInfo: List<String> = emptyList(),
+    ): String {
         val key = Triple("$purpose/$protocol", endpoint, body)
         approvedBodies[key]?.let { return it }
         if (purpose == "chat" && reviewedMain) return body
         val waiting = CompletableDeferred<String>(lifetime)
         decision.set(waiting)
-        _preview.value = RequestReview(protocol, sanitizedEndpoint(endpoint), body, purpose, notices)
+        _preview.value = RequestReview(protocol, sanitizedEndpoint(endpoint), body, purpose, notices, worldInfo)
         val edited = waiting.await()
         validateRequestEdit(body, edited)
         if (purpose == "chat") onMainApproved()
@@ -111,18 +127,33 @@ class ContextRequestStore(val dao: ContextRequestDAO) {
         exclusions: List<ContextExclusion>,
         gate: RequestReviewGate? = null,
         reviewPurpose: String = "chat",
+        worldInfo: List<String> = emptyList(),
     ): RequestControl = object : RequestControl {
         private val current = AtomicReference<Pair<String, String>?>(null)
 
         override suspend fun prepare(protocol: String, endpoint: String, serializedBody: String): String {
             val delivery = inspectReasoningDelivery(messages, protocol, serializedBody)
-            val finalBody = gate?.review(protocol, endpoint, serializedBody, reviewPurpose, delivery.notices) ?: serializedBody
+            val finalBody = gate?.review(protocol, endpoint, serializedBody, reviewPurpose, delivery.notices, worldInfo)
+                ?: serializedBody
             val edited = serializedBody != finalBody
             if (edited) validateRequestEdit(serializedBody, finalBody)
-            val omissions = if (edited) inspectReasoningDelivery(messages, protocol, finalBody).omissions else delivery.omissions
+            val omissions = if (edited) {
+                inspectReasoningDelivery(
+                    messages,
+                    protocol,
+                    finalBody
+                ).omissions
+            } else {
+                delivery.omissions
+            }
             val digest = sha256(finalBody)
-            val sentModel = if (protocol == "google_generate_content") model else {
-                ((JsonInstant.parseToJsonElement(finalBody) as? JsonObject)?.get("model") as? JsonPrimitive)?.contentOrNull ?: model
+            val sentModel = if (protocol == "google_generate_content") {
+                model
+            } else {
+                ((JsonInstant.parseToJsonElement(
+                    finalBody
+                ) as? JsonObject)?.get("model") as? JsonPrimitive)?.contentOrNull
+                    ?: model
             }
             val safe = sanitizeRequest(finalBody)
             val id = Uuid.random().toString()
@@ -162,6 +193,13 @@ class ContextRequestStore(val dao: ContextRequestDAO) {
                                 )
                             }
                         }
+                    } + worldInfo.map { description ->
+                        ContextSource(
+                            conversationId.toString(),
+                            "",
+                            description = description,
+                            kind = TAVERN_WORLD_INFO_SOURCE
+                        )
                     }),
                     exclusions = JsonInstant.encodeToString(exclusions + omissions),
                     rawEdited = edited,

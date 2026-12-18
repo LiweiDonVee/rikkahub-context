@@ -26,13 +26,13 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.runQuotaQuery
+import me.rerere.ai.registry.parseOpenAIModel
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.json
-import me.rerere.ai.util.logRequestBody
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.common.http.await
@@ -47,22 +47,20 @@ import java.io.File
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
-private const val TAG = "OpenAIProvider"
-
 class OpenAIProvider(
     private val client: OkHttpClient,
     context: Context? = null
 ) : Provider<ProviderSetting.OpenAI> {
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
 
-    private val chatCompletionsAPI = ChatCompletionsAPI(client = client, keyRoulette = keyRoulette)
+    internal val chatCompletionsAPI = ChatCompletionsAPI(client = client, keyRoulette = keyRoulette)
     private val responseAPI = ResponseAPI(client = client, keyRoulette = keyRoulette)
 
     override suspend fun listModels(providerSetting: ProviderSetting.OpenAI): List<Model> =
         withContext(Dispatchers.IO) {
             val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
             val request = Request.Builder()
-                .url("${providerSetting.baseUrl}/models")
+                .url("${providerSetting.baseUrl.trimEnd('/')}/models")
                 .headers(providerSetting.mergeCustomHeaders())
                 .addHeader("Authorization", "Bearer $key")
                 .get()
@@ -70,22 +68,15 @@ class OpenAIProvider(
 
             val response = client.newCall(request).await()
             if (!response.isSuccessful) {
-                error("Failed to get models: ${response.code} ${response.body?.string()}")
+                response.close()
+                error("Failed to get models (HTTP ${response.code})")
             }
 
-            val bodyStr = response.body?.string() ?: ""
+            val bodyStr = response.body.string()
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
             val data = bodyJson["data"]?.jsonArray ?: return@withContext emptyList()
 
-            data.mapNotNull { modelJson ->
-                val modelObj = modelJson.jsonObject
-                val id = modelObj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-
-                Model(
-                    modelId = id,
-                    displayName = id,
-                )
-            }
+            data.mapNotNull(::parseOpenAIModel)
         }
 
     override suspend fun getQuota(providerSetting: ProviderSetting.OpenAI): ProviderQuota? =
@@ -188,6 +179,22 @@ class OpenAIProvider(
             "Expected OpenAI provider setting"
         }
 
+        val items = withContext(Dispatchers.IO) {
+            val request = buildImageGenerationRequest(providerSetting, params)
+            client.newCall(request).await().use { response ->
+                if (!response.isSuccessful) {
+                    error("Failed to generate image: ${response.code} ${response.body.string()}")
+                }
+                parseImageResponse(response.body.string())
+            }
+        }
+        items.forEach { emit(it) }
+    }
+
+    internal suspend fun buildImageGenerationRequest(
+        providerSetting: ProviderSetting.OpenAI,
+        params: ImageGenerationParams,
+    ): Request {
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
 
         val requestBody = json.encodeToString(
@@ -208,26 +215,14 @@ class OpenAIProvider(
                 .mergeCustomBody(params.customBody)
         )
 
-        logRequestBody(TAG, "generateImage") { requestBody.toString() }
-
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/images/generations")
+        return Request.Builder()
+            .url("${providerSetting.baseUrl.trimEnd('/')}/images/generations")
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .addHeader("Authorization", "Bearer $key")
             .addHeader("Content-Type", "application/json")
             .post(requestBody.toRequestBody("application/json".toMediaType()))
             .configureReferHeaders(providerSetting.baseUrl)
             .build()
-
-        val items = withContext(Dispatchers.IO) {
-            val response = client.newCall(request).await()
-            if (!response.isSuccessful) {
-                error("Failed to generate image: ${response.code} ${response.body?.string()}")
-            }
-            parseImageResponse(response.body.string())
-        }
-
-        items.forEach { emit(it) }
     }
 
     override suspend fun editImage(
@@ -241,12 +236,27 @@ class OpenAIProvider(
             "At least one image is required"
         }
 
+        val items = withContext(Dispatchers.IO) {
+            val request = buildImageEditRequest(providerSetting, params)
+            client.newCall(request).await().use { response ->
+                if (!response.isSuccessful) {
+                    error("Failed to edit image: ${response.code} ${response.body.string()}")
+                }
+                parseImageResponse(response.body.string())
+            }
+        }
+        items.forEach { emit(it) }
+    }
+
+    internal suspend fun buildImageEditRequest(
+        providerSetting: ProviderSetting.OpenAI,
+        params: ImageEditParams,
+    ): Request {
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
 
         // OpenRouter 没有 /images/edits，参考图通过图像生成接口的 input_references 传入
         if (providerSetting.baseUrl.toHttpUrlOrNull()?.host?.lowercase() == "openrouter.ai") {
-            editImageWithInputReferences(providerSetting, params, key).forEach { emit(it) }
-            return@flow
+            return buildEditWithInputReferences(providerSetting, params, key)
         }
 
         val bodyBuilder = MultipartBody.Builder()
@@ -282,31 +292,21 @@ class OpenAIProvider(
             bodyBuilder.addFormDataPart(customBody.key, value)
         }
 
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/images/edits")
+        return Request.Builder()
+            .url("${providerSetting.baseUrl.trimEnd('/')}/images/edits")
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .addHeader("Authorization", "Bearer $key")
             .post(bodyBuilder.build())
             .configureReferHeaders(providerSetting.baseUrl)
             .build()
-
-        val items = withContext(Dispatchers.IO) {
-            val response = client.newCall(request).await()
-            if (!response.isSuccessful) {
-                error("Failed to edit image: ${response.code} ${response.body?.string()}")
-            }
-            parseImageResponse(response.body.string())
-        }
-
-        items.forEach { emit(it) }
     }
 
     @OptIn(ExperimentalEncodingApi::class)
-    private suspend fun editImageWithInputReferences(
+    private fun buildEditWithInputReferences(
         providerSetting: ProviderSetting.OpenAI,
         params: ImageEditParams,
         key: String,
-    ): List<ImageGenerationItem> = withContext(Dispatchers.IO) {
+    ): Request {
         val requestBody = json.encodeToString(
             buildJsonObject {
                 put("model", params.model.modelId)
@@ -336,20 +336,14 @@ class OpenAIProvider(
                 .mergeCustomBody(params.customBody)
         )
 
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/images/generations")
+        return Request.Builder()
+            .url("${providerSetting.baseUrl.trimEnd('/')}/images/generations")
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .addHeader("Authorization", "Bearer $key")
             .addHeader("Content-Type", "application/json")
             .post(requestBody.toRequestBody("application/json".toMediaType()))
             .configureReferHeaders(providerSetting.baseUrl)
             .build()
-
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            error("Failed to edit image: ${response.code} ${response.body?.string()}")
-        }
-        parseImageResponse(response.body.string())
     }
 
     private suspend fun parseImageResponse(bodyStr: String): List<ImageGenerationItem> {
@@ -358,17 +352,20 @@ class OpenAIProvider(
         val data = body["data"]?.jsonArray ?: error("No data in image response")
         return data.map { element ->
             val obj = element.jsonObject
-            val b64Json = obj["b64_json"]?.jsonPrimitive?.contentOrNull
-            if (b64Json != null) {
-                val outputFormat = obj["output_format"]?.jsonPrimitive?.contentOrNull ?: defaultFormat
+            val url = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val inline = obj["b64_json"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: url?.takeIf { it.startsWith("data:image/") }
+            if (inline != null) {
+                val format = obj["media_type"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["output_format"]?.jsonPrimitive?.contentOrNull ?: defaultFormat
                 ImageGenerationItem(
-                    data = b64Json,
-                    mimeType = outputFormat.toImageMimeType(),
+                    data = inline.substringAfter("base64,"),
+                    mimeType = if (inline.startsWith("data:image/")) {
+                        inline.substringAfter("data:").substringBefore(';')
+                    } else format.removePrefix("image/").toImageMimeType(),
                 )
             } else {
-                val url = obj["url"]?.jsonPrimitive?.contentOrNull
-                    ?: error("No b64_json or url in image response")
-                downloadImageAsBase64(url)
+                downloadImageAsBase64(url ?: error("No b64_json or url in image response"))
             }
         }
     }
@@ -386,7 +383,7 @@ class OpenAIProvider(
         }
 
         val body = response.body
-        val mimeType = body.contentType()?.toString() ?: "image/png"
+        val mimeType = body.contentType()?.takeIf { it.type == "image" }?.toString() ?: "image/png"
         val base64 = Base64.encode(body.bytes())
 
         return ImageGenerationItem(

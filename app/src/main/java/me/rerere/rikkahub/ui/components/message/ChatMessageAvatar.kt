@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
@@ -30,6 +31,7 @@ fun ChatMessageUserAvatar(
     modifier: Modifier = Modifier,
 ) {
     val settings = LocalSettings.current
+    val name = message.tavernSpeakerName() ?: nickname
     if (message.role == MessageRole.USER && !message.parts.isEmptyUIMessage() && settings.displaySetting.showUserAvatar) {
         Row(
             modifier = modifier,
@@ -37,12 +39,12 @@ fun ChatMessageUserAvatar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = nickname.ifEmpty { stringResource(R.string.user_default_name) },
+                text = name.ifEmpty { stringResource(R.string.user_default_name) },
                 style = MaterialTheme.typography.labelLargeEmphasized,
                 maxLines = 1,
             )
             UIAvatar(
-                name = nickname,
+                name = name,
                 modifier = Modifier.size(28.dp),
                 value = avatar,
                 loading = false,
@@ -62,13 +64,26 @@ fun ChatMessageAssistantAvatar(
     val settings = LocalSettings.current
     val showIcon = settings.displaySetting.showModelIcon
     val useAssistantAvatar = assistant?.useAssistantAvatar == true
-    if (message.role == MessageRole.ASSISTANT && (model != null || useAssistantAvatar)) {
+    val speaker = message.tavernSpeakerName()
+    if (message.role == MessageRole.ASSISTANT && (model != null || useAssistantAvatar || speaker != null)) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = modifier
         ) {
-            if (useAssistantAvatar) {
+            if (speaker != null) {
+                if (showIcon) {
+                    UIAvatar(name = speaker, modifier = Modifier.size(28.dp), value = Avatar.Dummy, loading = loading)
+                }
+                if (settings.displaySetting.showModelName) {
+                    Text(
+                        text = speaker,
+                        style = MaterialTheme.typography.labelLargeEmphasized,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else if (useAssistantAvatar) {
                 if (showIcon) {
                     UIAvatar(
                         name = assistant.name,
@@ -116,3 +131,6 @@ fun ChatMessageAssistantAvatar(
         }
     }
 }
+
+private fun UIMessage.tavernSpeakerName(): String? =
+    (tavernSource?.record?.get("name") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }

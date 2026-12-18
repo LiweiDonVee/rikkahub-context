@@ -53,6 +53,8 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.TavernMessageSource
+import me.rerere.ai.ui.TavernSelectedSwipe
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
@@ -100,6 +102,10 @@ import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.lastContextTokens
 import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.replaceUserRegexes
+import me.rerere.rikkahub.data.tavern.TavernProfileCodec
+import me.rerere.rikkahub.data.tavern.TavernPromptCompiler
+import me.rerere.rikkahub.data.tavern.TavernAuthorNote
+import me.rerere.rikkahub.data.tavern.withTavernAuthorNote
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.data.model.withAssistantUpdate
@@ -371,14 +377,29 @@ class ChatService(
         block(session)
     }
 
-    // 带上助手的预设消息
     private suspend fun newConversation(conversationId: Uuid): Conversation {
         val assistant = settingsStore.awaitLoaded().getCurrentAssistant()
-        return Conversation.ofId(
+        val conversation = Conversation.ofId(
             id = conversationId,
             assistantId = assistant.id,
             newConversation = true
         ).updateCurrentMessages(copyPresetMessageFiles(assistant.presetMessages, ::copyChatFile))
+        val profile = assistant.tavernProfile ?: return conversation
+        val greetings = TavernProfileCodec.greetings(profile)
+        if (greetings.isEmpty()) return conversation
+        val openingRecord = JsonObject(emptyMap())
+        val openings = MessageNode(messages = greetings.map { greeting ->
+            val opening = UIMessage.assistant(TavernPromptCompiler.renderGreeting(profile, greeting))
+            val message = TavernPromptCompiler.transformStoredMessage(profile, opening)
+            message.copy(tavernSource = TavernMessageSource(
+                origin = conversationId,
+                recordIndex = 0,
+                record = openingRecord,
+                swipeDetails = openingRecord,
+                originalSelectedSwipe = TavernSelectedSwipe(greeting, message.toText()),
+            ))
+        })
+        return conversation.copy(messageNodes = listOf(openings) + conversation.messageNodes)
     }
 
     // 引入会话配置之前创建的会话没有固定配置，加载时按助手当前的值补上，之后不再随助手变化。
@@ -543,7 +564,7 @@ class ChatService(
                 finishInterruptedPendingTools(session)
 
                 val assistant = settingsStore.awaitLoaded().getStoredAssistantOf(session.state.value)
-                val processedContent = queued.parts.replaceUserRegexes(assistant)
+                val userMessage = prepareUserMessage(assistant, queued.parts)
 
                 val previousIds = session.state.value.currentMessages.mapTo(HashSet()) { it.id }
                 // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
@@ -553,10 +574,7 @@ class ChatService(
                     it.copy(
                         messageNodes = it.messageNodes +
                             listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
-                            UIMessage(
-                                role = MessageRole.USER,
-                                parts = processedContent,
-                            ).toMessageNode(),
+                            userMessage.toMessageNode(),
                     )
                 }
                 session.flush()
@@ -661,9 +679,9 @@ class ChatService(
                             conversation.copy(messageNodes = conversation.messageNodes.take(index + 1))
                         } ?: return@launchGenerationJob
                         session.flush()
-                        runTurn(session)
+                        runTurn(session, tavernGenerationType = "regenerate")
                     } else {
-                        runTurn(session, regenerateNodeId = node.id)
+                        runTurn(session, regenerateNodeId = node.id, tavernGenerationType = "swipe")
                     }
 
                     _generationDoneFlow.emit(conversationId)
@@ -767,7 +785,11 @@ class ChatService(
      * 开了自动压缩时，工具执行完发现上下文占用达到阈值就在这里压缩，之后的步骤写进检查点后面新的一条回复。
      * 失败时报告错误、暂停消息队列并返回 [TurnResult.Failed]；取消时直接抛出。
      */
-    private suspend fun runTurn(session: ConversationSession, regenerateNodeId: Uuid? = null): TurnResult {
+    private suspend fun runTurn(
+        session: ConversationSession,
+        regenerateNodeId: Uuid? = null,
+        tavernGenerationType: String? = null,
+    ): TurnResult {
         val conversationId = session.id
         var runId = Uuid.random()
         // 先清理上一轮状态；确定历史后，仅为真正的续写恢复消息 ID。
@@ -830,6 +852,7 @@ class ChatService(
                             true
                         },
                         onInterruptedPreview = ::updatePreview,
+                        tavernGenerationType = tavernGenerationType ?: if (target.continuedMessageId == null) "normal" else "continue",
                     )
                     finishReason = null
                     withContext(Dispatchers.IO) {
@@ -1586,6 +1609,10 @@ class ChatService(
             session.flush()
         }
 
+    internal suspend fun updateTavernAuthorNote(conversationId: Uuid, note: TavernAuthorNote) {
+        editContextHistory(conversationId) { conversation -> conversation.withTavernAuthorNote(note) }
+    }
+
     suspend fun authorizedContextTools(conversationId: Uuid) = withLoadedSession(conversationId) { session ->
         requestFactory.createContext(settingsStore.awaitLoaded(), session.state.value).tools
     }
@@ -1780,9 +1807,15 @@ class ChatService(
         require(!parts.isEmptyInputMessage()) { "Message is empty" }
         val settings = settingsStore.awaitLoaded()
         val conversation = withLoadedSession(conversationId) { it.state.value }
-        val message = UIMessage(role = MessageRole.USER, parts = parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)))
+        val message = prepareUserMessage(settings.getStoredAssistantOf(conversation), parts)
         insertContextMessages(conversationId, conversation.currentMessages.lastOrNull()?.id, listOf(message))
         return previewContextRequest(conversationId, message.id, continueAfter = true)
+    }
+
+    private suspend fun prepareUserMessage(assistant: Assistant, parts: List<UIMessagePart>): UIMessage {
+        val message = UIMessage(role = MessageRole.USER, parts = parts.replaceUserRegexes(assistant))
+        val profile = assistant.tavernProfile ?: return message
+        return TavernPromptCompiler.transformStoredMessage(profile, message)
     }
 
     fun previewContextRequest(
@@ -1891,6 +1924,12 @@ class ChatService(
                         responseMessageId = responseId, approveNewTools = true,
                         runId = runId,
                         onInterruptedPreview = ::applyPreview,
+                        tavernGenerationType = when {
+                            prefixParts.isNotEmpty() -> "continue"
+                            replace && newVariant -> "swipe"
+                            replace -> "regenerate"
+                            else -> "normal"
+                        },
                     )
                     withContext(Dispatchers.IO) {
                         runAgent(request, hooks).collect { event ->

@@ -1,0 +1,9 @@
+<resources>
+    <string name="media_composer_start_title">Create an image or video</string>
+    <string name="media_composer_start_hint">Choose a model below. You can write your prompt first.</string>
+    <string name="media_composer_image_title">What do you want to see?</string>
+    <string name="media_composer_image_hint">Describe the subject, lighting and style.</string>
+    <string name="media_composer_video_title">How should the scene move?</string>
+    <string name="media_composer_video_hint">Describe the action and how the camera follows it.</string>
+    <string name="media_composer_video_placeholder">Describe the scene and movement</string>
+</resources>

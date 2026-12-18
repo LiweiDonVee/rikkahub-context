@@ -1,0 +1,28 @@
+<resources>
+  <string name="media_model_picker_search">Search providers, names or IDs</string>
+  <string name="media_model_picker_remote_search">Search model names or IDs</string>
+  <string name="media_model_picker_providers">Manage providers</string>
+  <string name="media_model_picker_media">Media providers</string>
+  <string name="media_model_picker_fetch">Fetch models</string>
+  <string name="media_model_picker_refresh">Refresh models</string>
+  <string name="media_model_picker_all">Show all</string>
+  <string name="media_model_picker_loading">Fetching models…</string>
+  <string name="media_model_picker_failure">Could not fetch models. Check the connection and provider settings.</string>
+  <string name="media_model_picker_empty">No models yet. Fetch models from a provider or add one in settings.</string>
+  <string name="media_model_picker_no_match">No matches</string>
+  <string name="media_model_picker_no_models">This provider returned no models.</string>
+  <string name="media_model_picker_no_images">No image models found. Tap Show all to look for a custom model.</string>
+  <string name="media_model_picker_add_hint">Selecting a new model adds it to %1$s.</string>
+  <string name="media_model_picker_add">Add and use</string>
+  <string name="media_model_picker_alias">Add as image model</string>
+  <string name="media_model_picker_saved">Added</string>
+  <string name="media_model_choose_hint">Choose a model to start creating</string>
+  <string name="media_model_unavailable">This model or provider is no longer available. Choose another model.</string>
+  <string name="media_model_save_failed">Could not save the model. Try again.</string>
+  <string name="media_model_shared_hint">Image models from your providers are available in Media creation. Fetch more in the model picker, or use + to set up a separate media provider.</string>
+  <string name="media_model_shared">Shared</string>
+  <string name="media_model_standalone">Media</string>
+  <string name="media_model_auto">Auto</string>
+  <string name="media_model_route">Image API in Media creation</string>
+  <string name="media_model_route_hint">Choose an API to use this model for images even if the provider lists it under a custom name. Chat settings stay unchanged.</string>
+</resources>

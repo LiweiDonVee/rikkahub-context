@@ -3,6 +3,7 @@ package me.rerere.mediagen.model
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 
 @Serializable
 data class MediaGenerationTask(
@@ -54,6 +55,8 @@ data class MediaGenerationOutput(
     val resolution: String? = null,
     val aspectRatio: String? = null,
     val lastFrameUrl: String? = null,
+    /** Original bytes streamed to the request's imageDirectory, ready to move into the record. */
+    @Transient val file: File? = null,
 )
 
 @Serializable

@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -32,11 +34,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +45,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
@@ -84,18 +85,22 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
+import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowUp02
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Eraser
@@ -103,34 +108,27 @@ import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.PaintBoard
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.SlidersHorizontal
-import me.rerere.hugeicons.stroke.Tick02
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.mediagen.model.ImageRole
-import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.MediaGenerationCapabilities
 import me.rerere.mediagen.provider.MediaGenerationParameter
-import me.rerere.mediagen.provider.MediaGenerationProviderSetting
-import me.rerere.mediagen.provider.capabilities
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.MediaCreationAsset
 import me.rerere.rikkahub.data.model.MediaCreationAssetType
 import me.rerere.rikkahub.data.model.MediaCreationDraft
+import me.rerere.rikkahub.data.model.MediaCreationModelSelection
 import me.rerere.rikkahub.data.model.MediaCreationOutput
 import me.rerere.rikkahub.data.model.MediaCreationParams
 import me.rerere.rikkahub.data.model.canSubmit
 import me.rerere.rikkahub.data.model.mixesFramesWithReferences
 import me.rerere.rikkahub.data.model.withRequired
-import me.rerere.rikkahub.ui.components.ai.PickerHeader
+import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.ui.components.FormItem
 import me.rerere.ui.components.Tooltip
 import me.rerere.ui.sketch.SketchDialog
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
-import me.rerere.rikkahub.ui.components.ui.Tag
-import me.rerere.rikkahub.ui.pages.setting.components.label
-import me.rerere.rikkahub.ui.pages.setting.components.typeName
 import java.io.File
-import kotlin.uuid.Uuid
 
 private const val MAX_PICKED_IMAGES = 8
 
@@ -142,13 +140,12 @@ internal fun MediaCreationComposer(
     vm: MediaCreationVM,
     draft: MediaCreationDraft,
     selection: MediaCreationModelSelection?,
-    providers: List<MediaGenerationProviderSetting>,
+    onOpenModels: () -> Unit,
     recentOutputs: List<MediaCreationRecentOutput>,
     uploadConfigured: Boolean,
     onOpenMediaSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showModels by remember { mutableStateOf(false) }
     var showParams by remember { mutableStateOf(false) }
 
     // 正在为哪个角色挑选素材，非空时显示素材选择面板
@@ -244,7 +241,27 @@ internal fun MediaCreationComposer(
             TextField(
                 state = vm.promptState,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(stringResource(R.string.media_creation_page_prompt_placeholder)) },
+                placeholder = {
+                    Text(
+                        stringResource(
+                            if (selection?.model?.kind == MediaKind.VIDEO) {
+                                R.string.media_composer_video_placeholder
+                            } else {
+                                R.string.media_creation_page_prompt_placeholder
+                            }
+                        )
+                    )
+                },
+                trailingIcon = if (hasContent) {
+                    {
+                        IconButton(onClick = vm::clearDraft) {
+                            Icon(
+                                imageVector = HugeIcons.Eraser,
+                                contentDescription = stringResource(R.string.media_creation_page_clear_input),
+                            )
+                        }
+                    }
+                } else null,
                 lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 5),
                 shape = MaterialTheme.shapes.largeIncreased,
                 textStyle = MaterialTheme.typography.bodyMedium,
@@ -269,62 +286,29 @@ internal fun MediaCreationComposer(
             )
 
             Row(
-                modifier = Modifier.padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ModelButton(model = selection?.model, onClick = { showModels = true })
-                    if (selection != null && capabilities != null && capabilities.parameters.isNotEmpty()) {
-                        val summary = draft.params
-                            .withRequired(capabilities, selection.provider.presets(selection.model.kind).defaults)
-                            .summary(selection.model.kind)
-                        ComposerChip(
-                            icon = HugeIcons.SlidersHorizontal,
-                            text = summary.take(3).joinToString(" · ")
-                                .ifEmpty { stringResource(R.string.media_creation_page_params) },
-                            onClick = { showParams = true },
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
+                Box(Modifier.weight(1f)) {
+                    ModelButton(selection = selection, onClick = onOpenModels)
                 }
-                if (hasContent) {
-                    IconButton(onClick = vm::clearDraft) {
-                        Icon(
-                            imageVector = HugeIcons.Eraser,
-                            contentDescription = stringResource(R.string.media_creation_page_clear_input),
-                        )
-                    }
+                if (selection != null && capabilities != null && capabilities.parameters.isNotEmpty()) {
+                    ParamsButton(selection, draft.params, onClick = { showParams = true })
                 }
                 GenerateButton(enabled = canSubmit, onClick = vm::generate)
             }
         }
     }
 
-    if (showModels) {
-        ModelSheet(
-            providers = providers,
-            selectedModelId = draft.modelId,
-            onSelect = { provider, model ->
-                vm.selectModel(provider, model)
-                showModels = false
-            },
-            onManage = {
-                showModels = false
-                onOpenMediaSettings()
-            },
-            onDismiss = { showModels = false },
-        )
-    }
-
     if (showParams && selection != null) {
         ParamsSheet(
             selection = selection,
             params = draft.params,
-            onParamsChange = vm::updateParams,
+            onSave = {
+                vm.updateParams(it)
+                showParams = false
+            },
             onDismiss = { showParams = false },
         )
     }
@@ -367,7 +351,7 @@ internal fun MediaCreationComposer(
             // 白纸默认用参数里选的比例，画出来的首帧、参考图和要生成的画面对得上
             aspectRatio = if (selection != null && capabilities != null) {
                 draft.params
-                    .withRequired(capabilities, selection.provider.presets(selection.model.kind).defaults)
+                    .withRequired(capabilities, selection.presets().defaults)
                     .aspectRatio
                     ?.let(::parseAspectRatio)
             } else {
@@ -429,57 +413,72 @@ private val MediaGenerationCapabilities.acceptsAssets: Boolean
 private val MediaGenerationCapabilities.frameRoles: List<ImageRole>
     get() = listOf(ImageRole.FIRST_FRAME, ImageRole.LAST_FRAME).filter { it in imageRoles }
 
-private val MediaGenerationModel.name: String
-    get() = displayName.ifBlank { modelId }
-
-/**
- * 和聊天输入框一样只显示模型的图标，长按显示名称。
- */
 @Composable
-private fun ModelButton(model: MediaGenerationModel?, onClick: () -> Unit) {
-    val selectModel = stringResource(R.string.media_creation_page_select_model)
-    Tooltip(tooltip = { Text(model?.name ?: selectModel) }) {
-        IconButton(onClick = onClick) {
-            if (model != null) {
-                AutoAIIcon(
-                    name = model.modelId,
-                    modifier = Modifier.size(36.dp),
-                    color = Color.Transparent,
-                )
-            } else {
-                Icon(
-                    imageVector = HugeIcons.Image02,
-                    contentDescription = selectModel,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+private fun ModelButton(selection: MediaCreationModelSelection?, onClick: () -> Unit) {
+    val label = stringResource(R.string.media_creation_page_select_model)
+    if (selection == null) {
+        Button(onClick = onClick, shapes = ButtonDefaults.shapes()) {
+            Icon(HugeIcons.Image02, null, Modifier.size(ButtonDefaults.IconSize))
+            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+            Text(label)
+        }
+        return
+    }
+
+    val model = selection.model
+    val name = model.displayName.ifBlank { model.modelId }
+    val details = listOf(name, model.modelId, selection.providerName)
+        .filter(String::isNotBlank).distinct().joinToString(" · ")
+    Tooltip(tooltip = { Text(details) }) {
+        FilledTonalButton(
+            onClick = onClick,
+            shapes = ButtonDefaults.shapes(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.semantics {
+                contentDescription = label
+                stateDescription = details
+            },
+        ) {
+            AutoAIIcon(name = model.modelId, modifier = Modifier.size(20.dp), color = Color.Transparent)
+            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+            Text(
+                name,
+                modifier = Modifier.weight(1f, fill = false),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(HugeIcons.ArrowDown01, null, Modifier.size(16.dp))
         }
     }
 }
 
 @Composable
-private fun ComposerChip(
-    icon: ImageVector,
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    FilledTonalButton(
-        onClick = onClick,
-        // 按下时圆角收紧
-        shapes = ButtonDefaults.shapes(),
-        modifier = modifier,
-        contentPadding = ButtonDefaults.contentPaddingFor(ButtonDefaults.MinHeight, hasStartIcon = true),
-    ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-        Text(
-            text = text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            // 文字放不下时省略，图标保持完整
-            modifier = Modifier.weight(1f, fill = false),
-        )
+private fun ParamsButton(selection: MediaCreationModelSelection, params: MediaCreationParams, onClick: () -> Unit) {
+    val label = stringResource(R.string.media_creation_page_params)
+    val details = params.withRequired(selection.capabilities, selection.presets().defaults)
+        .summary(selection.model.kind)
+    val summary = details.joinToString(" · ").ifEmpty { stringResource(R.string.media_creation_page_param_default) }
+    val compact = LocalConfiguration.current.screenWidthDp < 360
+    val detail = if (compact) details.minByOrNull { it.length }?.takeIf { it.length <= 6 } else details.firstOrNull()
+    Tooltip(tooltip = { Text("$label · $summary") }) {
+        TextButton(
+            onClick = onClick,
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            modifier = Modifier.widthIn(max = 124.dp).semantics {
+                contentDescription = label
+                stateDescription = summary
+            },
+        ) {
+            Icon(HugeIcons.SlidersHorizontal, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                detail?.replace('x', '×') ?: label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
     }
 }
 
@@ -750,110 +749,6 @@ private fun AssetPickerSheet(
     }
 }
 
-// ---- 模型 ----
-
-@Composable
-private fun ModelSheet(
-    providers: List<MediaGenerationProviderSetting>,
-    selectedModelId: Uuid?,
-    onSelect: (MediaGenerationProviderSetting, MediaGenerationModel) -> Unit,
-    onManage: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    // 适配器没有实现的类型不列出来
-    val groups = providers
-        .map { provider -> provider to provider.models.filter { provider.capabilities(it.kind) != null } }
-        .filter { it.second.isNotEmpty() }
-
-    ComposerSheet(onDismiss = onDismiss) {
-        Text(
-            text = stringResource(R.string.media_creation_page_select_model),
-            style = MaterialTheme.typography.titleMedium,
-        )
-
-        if (groups.isEmpty()) {
-            Text(
-                text = stringResource(R.string.media_creation_page_no_models),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 16.dp),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                groups.forEach { (provider, models) ->
-                    item(key = "provider-${provider.id}") {
-                        Row(
-                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val name = provider.name.ifEmpty { provider.typeName }
-                            AutoAIIcon(name = name, modifier = Modifier.size(20.dp))
-                            Text(
-                                text = name,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    items(models, key = { it.id.toString() }) { model ->
-                        ModelRow(
-                            model = model,
-                            selected = model.id == selectedModelId,
-                            onClick = { onSelect(provider, model) },
-                        )
-                    }
-                }
-            }
-        }
-
-        TextButton(onClick = onManage, modifier = Modifier.align(Alignment.End)) {
-            Text(stringResource(R.string.media_creation_page_manage_providers))
-        }
-    }
-}
-
-@Composable
-private fun ModelRow(
-    model: MediaGenerationModel,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = if (model.kind == MediaKind.VIDEO) HugeIcons.Video01 else HugeIcons.Image02,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = model.name,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Tag { Text(model.kind.label) }
-            if (selected) {
-                Icon(HugeIcons.Tick02, contentDescription = null, modifier = Modifier.size(18.dp))
-            }
-        }
-    }
-}
-
 // ---- 参数 ----
 
 /**
@@ -864,124 +759,160 @@ private fun ModelRow(
 private fun ParamsSheet(
     selection: MediaCreationModelSelection,
     params: MediaCreationParams,
-    onParamsChange: (MediaCreationParams) -> Unit,
+    onSave: (MediaCreationParams) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // 面板打开期间以本地状态为准，输入框不用等草稿绕一圈回来
-    var current by remember { mutableStateOf(params) }
-    fun update(value: MediaCreationParams) {
-        current = value
-        onParamsChange(value)
-    }
-
+    // 只有保存才更新草稿。取消、返回或下滑关闭时，一并放弃本次修改和重置。
+    var current by remember(selection.model.id, params) { mutableStateOf(params) }
     val kind = selection.model.kind
     val supported = selection.capabilities.parameters
     val required = selection.capabilities.requiredParameters
-    val presets = remember(selection.provider, kind) { selection.provider.presets(kind) }
+    val presets = remember(selection) { selection.presets() }
     val defaults = presets.defaults
 
     ComposerSheet(onDismiss = onDismiss) {
-        // 改过的参数，和输入区按钮上显示的是同一份
-        val changed = current.summary(kind)
-        PickerHeader(
-            title = stringResource(R.string.media_creation_page_params_title),
-            hint = changed.joinToString(" · ")
-                .ifEmpty { stringResource(R.string.media_creation_page_param_default) },
-            modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
-        ) {
-            // 这里不放形状，参数多的时候要把高度留给下面的列表
-            TextButton(
-                onClick = { update(MediaCreationParams()) },
-                enabled = changed.isNotEmpty(),
-            ) {
-                Text(stringResource(R.string.media_creation_page_params_reset))
-            }
-        }
-
         Column(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (MediaGenerationParameter.ASPECT_RATIO in supported) {
-                TextParam(
-                    label = stringResource(R.string.media_creation_page_param_aspect_ratio),
-                    value = current.aspectRatio,
-                    presets = presets.aspectRatios,
-                    default = defaults.aspectRatio.takeIf { MediaGenerationParameter.ASPECT_RATIO in required },
-                    placeholder = stringResource(R.string.media_creation_page_param_aspect_ratio_hint),
-                    presetIcon = { AspectRatioIcon(it) },
-                    onValueChange = { update(current.copy(aspectRatio = it)) },
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.media_creation_page_params_title),
+                        style = MaterialTheme.typography.titleLargeEmphasized,
+                    )
+                    Text(
+                        text = current.withRequired(selection.capabilities, defaults).summary(kind)
+                            .joinToString(" · ").ifEmpty { stringResource(R.string.media_creation_page_param_default) },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = { current = MediaCreationParams() },
+                    enabled = current != MediaCreationParams(),
+                ) {
+                    Text(stringResource(R.string.media_creation_page_params_reset))
+                }
             }
-            if (MediaGenerationParameter.RESOLUTION in supported) {
-                TextParam(
-                    label = stringResource(R.string.media_creation_page_param_resolution),
-                    value = current.resolution,
-                    presets = presets.resolutions,
-                    default = defaults.resolution.takeIf { MediaGenerationParameter.RESOLUTION in required },
-                    placeholder = stringResource(
-                        if (kind == MediaKind.VIDEO) {
-                            R.string.media_creation_page_param_resolution_hint_video
-                        } else {
-                            R.string.media_creation_page_param_resolution_hint_image
-                        }
-                    ),
-                    onValueChange = { update(current.copy(resolution = it)) },
-                )
+            CardGroup {
+                if (MediaGenerationParameter.ASPECT_RATIO in supported) {
+                    formItem {
+                        TextParam(
+                            label = stringResource(R.string.media_creation_page_param_aspect_ratio),
+                            value = current.aspectRatio,
+                            presets = presets.aspectRatios,
+                            default = defaults.aspectRatio.takeIf { MediaGenerationParameter.ASPECT_RATIO in required },
+                            placeholder = stringResource(R.string.media_creation_page_param_aspect_ratio_hint),
+                            presetIcon = { AspectRatioIcon(it) },
+                            onValueChange = { current = current.copy(aspectRatio = it) },
+                        )
+                    }
+                }
+                if (MediaGenerationParameter.RESOLUTION in supported) {
+                    formItem {
+                        TextParam(
+                            label = stringResource(R.string.media_creation_page_param_resolution),
+                            value = current.resolution,
+                            presets = presets.resolutions,
+                            default = defaults.resolution.takeIf { MediaGenerationParameter.RESOLUTION in required },
+                            placeholder = stringResource(
+                                if (kind == MediaKind.VIDEO) {
+                                    R.string.media_creation_page_param_resolution_hint_video
+                                } else {
+                                    R.string.media_creation_page_param_resolution_hint_image
+                                }
+                            ),
+                            onValueChange = { current = current.copy(resolution = it) },
+                        )
+                    }
+                }
+                if (MediaGenerationParameter.DURATION in supported) {
+                    formItem {
+                        NumberParam(
+                            label = stringResource(R.string.media_creation_page_param_duration),
+                            value = current.durationSeconds?.toLong(),
+                            presets = presets.durations.map { it.toLong() },
+                            default = defaults.durationSeconds?.toLong()
+                                .takeIf { MediaGenerationParameter.DURATION in required },
+                            special = AUTO_DURATION.toLong() to
+                                stringResource(R.string.media_creation_page_param_duration_auto),
+                            onValueChange = { current = current.copy(durationSeconds = it?.toInt()) },
+                        )
+                    }
+                }
+                if (MediaGenerationParameter.COUNT in supported) {
+                    formItem {
+                        NumberParam(
+                            label = stringResource(R.string.media_creation_page_param_count),
+                            value = current.count?.toLong(),
+                            presets = presets.counts.map { it.toLong() },
+                            default = defaults.count?.toLong().takeIf { MediaGenerationParameter.COUNT in required },
+                            onValueChange = { current = current.copy(count = it?.toInt()) },
+                        )
+                    }
+                }
+                if (MediaGenerationParameter.GENERATE_AUDIO in supported) {
+                    formItem {
+                        ToggleParam(
+                            label = stringResource(R.string.media_creation_page_param_audio),
+                            value = current.generateAudio,
+                            onValueChange = { current = current.copy(generateAudio = it) },
+                        )
+                    }
+                }
+                if (MediaGenerationParameter.WATERMARK in supported) {
+                    formItem {
+                        ToggleParam(
+                            label = stringResource(R.string.media_creation_page_param_watermark),
+                            value = current.watermark,
+                            onValueChange = { current = current.copy(watermark = it) },
+                        )
+                    }
+                }
+                if (MediaGenerationParameter.PROMPT_ENHANCEMENT in supported) {
+                    formItem {
+                        ToggleParam(
+                            label = stringResource(R.string.media_creation_page_param_prompt_enhancement),
+                            value = current.promptEnhancement,
+                            onValueChange = { current = current.copy(promptEnhancement = it) },
+                        )
+                    }
+                }
+                if (MediaGenerationParameter.SEED in supported) {
+                    formItem {
+                        NumberParam(
+                            label = stringResource(R.string.media_creation_page_param_seed),
+                            value = current.seed,
+                            presets = emptyList(),
+                            allowZero = true,
+                            maxDigits = 10,
+                            onValueChange = { current = current.copy(seed = it) },
+                        )
+                    }
+                }
             }
-            if (MediaGenerationParameter.DURATION in supported) {
-                NumberParam(
-                    label = stringResource(R.string.media_creation_page_param_duration),
-                    value = current.durationSeconds?.toLong(),
-                    presets = presets.durations.map { it.toLong() },
-                    default = defaults.durationSeconds?.toLong()
-                        .takeIf { MediaGenerationParameter.DURATION in required },
-                    special = AUTO_DURATION.toLong() to
-                        stringResource(R.string.media_creation_page_param_duration_auto),
-                    onValueChange = { update(current.copy(durationSeconds = it?.toInt())) },
-                )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TextButton(onClick = onDismiss, modifier = Modifier.weight(1f), shapes = ButtonDefaults.shapes()) {
+                Text(stringResource(R.string.cancel))
             }
-            if (MediaGenerationParameter.COUNT in supported) {
-                NumberParam(
-                    label = stringResource(R.string.media_creation_page_param_count),
-                    value = current.count?.toLong(),
-                    presets = presets.counts.map { it.toLong() },
-                    default = defaults.count?.toLong().takeIf { MediaGenerationParameter.COUNT in required },
-                    onValueChange = { update(current.copy(count = it?.toInt())) },
-                )
-            }
-            if (MediaGenerationParameter.GENERATE_AUDIO in supported) {
-                ToggleParam(
-                    label = stringResource(R.string.media_creation_page_param_audio),
-                    value = current.generateAudio,
-                    onValueChange = { update(current.copy(generateAudio = it)) },
-                )
-            }
-            if (MediaGenerationParameter.WATERMARK in supported) {
-                ToggleParam(
-                    label = stringResource(R.string.media_creation_page_param_watermark),
-                    value = current.watermark,
-                    onValueChange = { update(current.copy(watermark = it)) },
-                )
-            }
-            if (MediaGenerationParameter.PROMPT_ENHANCEMENT in supported) {
-                ToggleParam(
-                    label = stringResource(R.string.media_creation_page_param_prompt_enhancement),
-                    value = current.promptEnhancement,
-                    onValueChange = { update(current.copy(promptEnhancement = it)) },
-                )
-            }
-            if (MediaGenerationParameter.SEED in supported) {
-                NumberParam(
-                    label = stringResource(R.string.media_creation_page_param_seed),
-                    value = current.seed,
-                    presets = emptyList(),
-                    allowZero = true,
-                    maxDigits = 10,
-                    onValueChange = { update(current.copy(seed = it)) },
-                )
+            Button(
+                onClick = { if (current == params) onDismiss() else onSave(current) },
+                modifier = Modifier.weight(1f),
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Text(stringResource(R.string.common_save))
             }
         }
     }
@@ -996,11 +927,12 @@ private fun <T> PresetChips(
     default: T?,
     onValueChange: (T?) -> Unit,
     label: (T) -> String = { it.toString() },
+    spacing: Dp = 8.dp,
     icon: (@Composable (T) -> Unit)? = null,
 ) {
     FlowRow(
         modifier = Modifier.selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
     ) {
         if (default == null) {
             PresetButton(
@@ -1133,6 +1065,8 @@ private fun NumberParam(
                 default = default,
                 onValueChange = onValueChange,
                 label = { preset -> special?.takeIf { it.first == preset }?.second ?: preset.toString() },
+                // Single digits already have generous margins inside their 48 dp touch targets.
+                spacing = 2.dp,
             )
         }
         OutlinedTextField(
@@ -1200,7 +1134,7 @@ private fun ToggleParam(
 }
 
 @Composable
-private fun ComposerSheet(
+internal fun ComposerSheet(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {

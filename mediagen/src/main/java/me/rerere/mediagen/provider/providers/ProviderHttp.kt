@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import me.rerere.common.http.await
+import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,8 +24,11 @@ internal val mediaGenerationJson = Json {
 
 internal val jsonMediaType = "application/json".toMediaType()
 
-internal fun bearerRequest(url: String, apiKey: String): Request.Builder =
-    Request.Builder().url(url).addHeader("Authorization", "Bearer $apiKey")
+internal fun bearerRequest(url: String, apiKey: String, customHeaders: Headers? = null): Request.Builder =
+    Request.Builder().url(url).apply {
+        if (customHeaders != null) headers(customHeaders)
+        header("Authorization", "Bearer $apiKey")
+    }
 
 // 响应体在 IO 线程读取，调用方可以直接从主线程协程发起请求
 internal suspend fun OkHttpClient.executeJson(request: Request, provider: String): JsonObject =

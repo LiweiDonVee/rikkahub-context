@@ -83,6 +83,7 @@ val viewModelModule = module {
             id = it.get(),
             context = get(),
             settingsStore = get(),
+            providerManager = get(),
             repository = get(),
             service = get(),
             remoteFileStore = get(),

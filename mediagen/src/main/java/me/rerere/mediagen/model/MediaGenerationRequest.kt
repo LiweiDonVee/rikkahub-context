@@ -1,7 +1,9 @@
 package me.rerere.mediagen.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 
 /**
  * 与供应商无关的媒体生成请求，图像和视频共用。
@@ -26,6 +28,8 @@ data class MediaGenerationRequest(
     val promptEnhancement: Boolean? = null,
     val callbackUrl: String? = null,
     val extraParameters: JsonObject = JsonObject(emptyMap()),
+    /** Caller-owned scratch directory for inline images. Never sent to the provider. */
+    @Transient val imageDirectory: File? = null,
 ) {
     init {
         require(!prompt.isNullOrBlank() || inputs.isNotEmpty()) {

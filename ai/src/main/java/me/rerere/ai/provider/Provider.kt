@@ -77,6 +77,7 @@ data class TextGenerationParams(
     val sessionId: String? = Uuid.random().toString(),
     @Transient val requestControl: RequestControl? = null,
     val includeHistoryReasoning: Boolean? = null,
+    @Transient val orderedSystemMessages: Boolean = false,
 )
 
 @Serializable

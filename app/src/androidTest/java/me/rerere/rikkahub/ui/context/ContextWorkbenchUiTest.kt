@@ -59,6 +59,8 @@ import me.rerere.rikkahub.data.model.forkConversationTitle
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import me.rerere.rikkahub.data.tavern.TavernChatJsonl
+import me.rerere.rikkahub.data.tavern.TavernProfileCodec
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.data.model.ContextInsertionPosition
 import me.rerere.rikkahub.ui.components.context.AskUserHistoryAnchor
@@ -70,6 +72,7 @@ import me.rerere.rikkahub.ui.components.context.MessagePartsEditor
 import me.rerere.rikkahub.ui.components.message.ChatMessage
 import me.rerere.rikkahub.ui.hooks.rememberCustomTtsState
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantPresetMessages
+import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantRoleplayPage
 import me.rerere.rikkahub.ui.pages.chat.ConversationBranchComparisonSheet
 import me.rerere.rikkahub.ui.pages.chat.ConversationQuestionsSheet
 import me.rerere.rikkahub.ui.theme.ColorMode
@@ -430,6 +433,73 @@ class ContextWorkbenchUiTest {
         assertTrue(service.contextRequestStore.observe(conversationId).first().isEmpty())
         screenshot("context-v2-presets.png")
     }
+    @Test fun nativeRoleplayOpeningsEditorCancelsAndSavesWithoutDispatch() = runBlocking {
+        val initial = settings.awaitLoaded()
+        val context = instrumentation.targetContext
+        val profile = TavernProfileCodec.updateCard(
+            TavernProfileCodec.newCard("Opening editor fixture"),
+            mapOf(
+                "first_mes" to JsonPrimitive("Opening fixture default"),
+                "alternate_greetings" to JsonArray(listOf(JsonPrimitive("Opening fixture alternative"))),
+                "extensions" to buildJsonObject { put("fixture_custom", "untouched") },
+            ),
+        )
+        val nativePrefill = UIMessage.user("Independent Rikka preset message")
+        val model = Model(modelId = "roleplay-edit-fixture")
+        LoopbackProvider("""{"choices":[]}""").use { server ->
+            val provider = ProviderSetting.OpenAI(
+                name = "Roleplay settings loopback",
+                baseUrl = server.baseUrl,
+                apiKey = "fixture",
+                models = listOf(model),
+            )
+            val assistant = Assistant(
+                name = "Opening editor fixture",
+                tavernProfile = profile,
+                presetMessages = listOf(nativePrefill),
+                chatModelId = model.id,
+            )
+            temporaryAssistant = assistant.id
+            previousAssistant = initial.assistantId
+            settings.update {
+                it.copy(assistants = it.assistants + assistant, assistantId = assistant.id, providers = it.providers + provider)
+            }
+            fun current() = settings.settingsFlow.value.assistants.first { it.id == assistant.id }
+            val openings = context.getString(R.string.assistant_roleplay_openings)
+            val cancel = context.getString(R.string.cancel)
+            val failure = "tavern-roleplay-settings-failure.png"
+            try {
+                show { AssistantRoleplayPage(assistant.id.toString()) }
+                click(openings)
+                setText("Opening fixture default", "Discarded opening edit")
+                click(cancel)
+                waitFor(failureScreenshot = failure) { findText(cancel) == null }
+                assertEquals(profile, current().tavernProfile)
+
+                click(openings)
+                setText("Opening fixture default", "Saved opening edit")
+                click(context.getString(R.string.assistant_page_save))
+                waitFor(failureScreenshot = failure) {
+                    findText(cancel) == null && findText("Saved opening edit", substring = true) != null
+                }
+                val saved = checkNotNull(current().tavernProfile)
+                assertEquals(listOf("Saved opening edit", "Opening fixture alternative"), TavernProfileCodec.greetings(saved))
+                assertEquals(TavernProfileCodec.cardData(profile)["extensions"], TavernProfileCodec.cardData(saved)["extensions"])
+                assertEquals(listOf(nativePrefill), current().presetMessages)
+                screenshot("tavern-roleplay-settings-openings.png")
+
+                scenario?.close()
+                show { AssistantRoleplayPage(assistant.id.toString()) }
+                click(openings)
+                waitFor(failureScreenshot = failure) { findText("Saved opening edit", substring = true) != null }
+                assertTrue(server.bodies.isEmpty())
+                assertTrue(service.contextRequestStore.observe(conversationId).first().isEmpty())
+            } finally {
+                settings.update { value -> value.copy(providers = value.providers.filterNot { it.id == provider.id }) }
+            }
+        }
+    }
+
     @Test fun aNewInsertedMessageCanContainOnlyThinking() = runBlocking {
         settings.awaitLoaded()
         val anchor = UIMessage.user("Existing neighbor")
@@ -604,6 +674,222 @@ class ContextWorkbenchUiTest {
                 assertEquals(null, withContext(Dispatchers.IO) { server.bodies.poll(1, TimeUnit.SECONDS) })
             } finally {
                 settings.update { it.copy(providers = it.providers.filterNot { entry -> entry.id == provider.id }) }
+            }
+        }
+    }
+
+    @Test fun nativeTavernChatMatchesReferenceAndRecompilesWorldInfoOnItsOwnBranch() = runBlocking {
+        val initialSettings = settings.awaitLoaded()
+        val reply = "Tavern fixture reply"
+        val jsonReply = """{"id":"native_tavern_fixture","model":"replay","choices":[{"index":0,"message":{"role":"assistant","content":"$reply"},"finish_reason":"stop"}]}"""
+        val card = instrumentation.context.assets.open("tavern/mira.ccv3.json").bufferedReader().use { it.readText() }
+        val profile = TavernProfileCodec.parseCard(card).copy(preset = buildJsonObject {
+            put("temperature", 0.37)
+            put("top_p", 0.79)
+            put("openai_max_tokens", 192)
+            put("openai_max_context", 4096)
+            put("world_info_recursive", true)
+        })
+        val repo = GlobalContext.get().get<ConversationRepository>()
+        LoopbackProvider(jsonReply).use { server ->
+            val model = Model(modelId = "replay", contextLength = 4096)
+            val provider = ProviderSetting.OpenAI(name = "Tavern native fixture", baseUrl = server.baseUrl, apiKey = "fixture", models = listOf(model))
+            val assistant = Assistant(name = "Mira", chatModelId = model.id, streamOutput = false, localTools = emptyList(), tavernProfile = profile)
+            temporaryAssistant = assistant.id
+            previousAssistant = initialSettings.assistantId
+            settings.update { current ->
+                current.copy(
+                    assistantId = assistant.id,
+                    assistants = current.assistants + assistant,
+                    providers = current.providers + provider,
+                    enableAutoTitle = false,
+                    enableSuggestion = false,
+                    enableAutoCompress = false,
+                )
+            }
+            try {
+                val activityContext = instrumentation.targetContext
+                createdConversation = true
+                service.addConversationReference(conversationId)
+                service.initializeConversation(conversationId)
+                scenario = ActivityScenario.launch(conversationIntent(activityContext, conversationId.toString()))
+                waitFor { findText("GREETING-PRIMARY User") != null }
+                click("Next")
+                waitFor { findText("GREETING-ALT-ONE User") != null }
+                assertTrue(server.bodies.isEmpty())
+
+                suspend fun send(text: String): JsonObject {
+                    setText("", text)
+                    click(activityContext.getString(R.string.send))
+                    val body = withContext(Dispatchers.IO) { server.bodies.poll(15, TimeUnit.SECONDS) }
+                    assertEquals("POST /v1/chat/completions HTTP/1.1", server.requestLines.poll())
+                    return Json.parseToJsonElement(checkNotNull(body)).jsonObject
+                }
+                fun requestRows(body: JsonObject) = body.getValue("messages").jsonArray.map { message ->
+                    val row = message.jsonObject
+                    Triple(row.getValue("role").jsonPrimitive.content, row["name"]?.jsonPrimitive?.content, row.getValue("content").jsonPrimitive.content)
+                }
+
+                val main = send("Inspect the ember key.")
+                val reference = listOf(
+                    Triple("system", null, "Write Mira's next reply in a fictional chat between Mira and User."),
+                    Triple("system", null, "LORE-BEFORE recurse key"),
+                    Triple("system", null, "DESC-Mira-User"),
+                    Triple("system", null, "PERSONA-CALM"),
+                    Triple("system", null, "SCENE-LANTERN"),
+                    Triple("system", null, "[Example Chat]"),
+                    Triple("system", "example_user", "EXAMPLE-QUESTION"),
+                    Triple("system", "example_assistant", "EXAMPLE-ANSWER"),
+                    Triple("system", null, "[Start a new Chat]"),
+                    Triple("assistant", null, "GREETING-ALT-ONE User"),
+                    Triple("system", null, "LORE-DEPTH Mira"),
+                    Triple("user", null, "Inspect the ember key."),
+                )
+                assertEquals(reference, requestRows(main))
+                assertEquals(JsonPrimitive(0.37), main["temperature"])
+                assertEquals(JsonPrimitive(0.79), main["top_p"])
+                assertEquals(JsonPrimitive(192), main["max_tokens"])
+                waitFor { findText(reply) != null }
+                val archive = withTimeout(10_000) {
+                    service.contextRequestStore.observe(conversationId).first { records -> records.any { it.generationStatus == "completed" } }
+                }.single()
+                assertEquals(2, Regex("tavern_world_info").findAll(archive.sources).count())
+                val saved = checkNotNull(repo.getConversationById(conversationId))
+                assertEquals(1, saved.messageNodes.first().selectIndex)
+                val proofDir = checkNotNull(activityContext.getExternalFilesDir(null))
+                val export = File(proofDir, "rikka-tavern-exported-chat.jsonl")
+                export.writer().use {
+                    TavernChatJsonl.write(saved, "Mira", it)
+                }
+                val exportedOpening = Json.parseToJsonElement(export.readLines()[1]).jsonObject
+                assertEquals(listOf("GREETING-PRIMARY {{user}}", "GREETING-ALT-ONE {{user}}", "GREETING-ALT-TWO {{user}}"),
+                    exportedOpening.getValue("swipes").jsonArray.map { it.jsonPrimitive.content })
+
+                openMessageMenu(reply)
+                click("上下文工作台 / Inspector")
+                waitFor { findText("上下文工作台") != null && findText(reply, substring = true) != null }
+                click("请求记录")
+                waitFor { findText("本次命中的世界书")?.isVisibleToUser == true }
+                screenshot("tavern-world-info-archive.png")
+                scenario?.close()
+
+                scenario = ActivityScenario.launch(conversationIntent(activityContext, conversationId.toString()))
+                waitFor { findText(reply) != null }
+                openMessageMenu("GREETING-ALT-ONE User")
+                click(activityContext.getString(R.string.chat_branch_create_here))
+                waitFor { findText(reply) == null && findText("GREETING-ALT-ONE User") != null }
+                val side = send("Walk through the unopened door.")
+                assertEquals(reference.filterNot { it.third.startsWith("LORE-") }.dropLast(1) +
+                    Triple("user", null, "Walk through the unopened door."), requestRows(side))
+                waitFor { findText(reply) != null }
+                val tree = repo.getConversationTree(conversationId)
+                assertEquals(2, tree.branches.size)
+                val original = checkNotNull(repo.getBranchConversation(conversationId, tree.branches.single { !it.active }.id))
+                assertEquals(saved.currentMessages, original.currentMessages)
+                assertTrue(server.bodies.isEmpty())
+                File(proofDir, "rikka-tavern-native-evidence.json").writeText(buildJsonObject {
+                    put("main", main)
+                    put("other_branch", side)
+                    put("world_info_archive_visible", true)
+                    put("original_branch_unchanged", true)
+                }.toString())
+            } finally {
+                settings.update { latest -> latest.copy(
+                    providers = latest.providers.filterNot { it.id == provider.id },
+                    enableAutoTitle = initialSettings.enableAutoTitle,
+                    enableSuggestion = initialSettings.enableSuggestion,
+                    enableAutoCompress = initialSettings.enableAutoCompress,
+                ) }
+            }
+        }
+    }
+
+    @Test fun importedTavernHiddenRowsAndOldToolsRespectActualRequestSettings() = runBlocking {
+        val initialSettings = settings.awaitLoaded()
+        val reply = "Tavern strip fixture reply"
+        val jsonReply = """{"id":"tavern_stripped_tools","model":"replay","choices":[{"index":0,"message":{"role":"assistant","content":"$reply"},"finish_reason":"stop"}]}"""
+        LoopbackProvider(jsonReply).use { server ->
+            val model = Model(modelId = "replay", abilities = listOf(ModelAbility.TOOL))
+            val provider = ProviderSetting.OpenAI(name = "Tavern strip fixture", baseUrl = server.baseUrl, apiKey = "fixture", models = listOf(model))
+            val card = instrumentation.context.assets.open("tavern/mira.ccv3.json").bufferedReader().use { it.readText() }
+            fun preset(strip: Boolean) = buildJsonObject {
+                put("function_calling", true)
+                put("strip_old_tool_calls", strip)
+            }
+            val profile = TavernProfileCodec.parseCard(card).copy(preset = preset(true))
+            val assistant = Assistant(name = "Mira strip fixture", chatModelId = model.id, streamOutput = false, localTools = emptyList(), tavernProfile = profile)
+            extraAssistants += assistant.id
+            settings.update { current -> current.copy(
+                assistantId = assistant.id,
+                assistants = current.assistants + assistant,
+                providers = current.providers + provider,
+                enableAutoTitle = false,
+                enableSuggestion = false,
+                enableAutoCompress = false,
+            ) }
+            try {
+                val jsonl = """
+                    {"chat_metadata":{}}
+                    {"name":"User","is_user":true,"mes":"Visible prior question"}
+                    {"name":"User","is_user":true,"is_system":true,"mes":"HIDDEN-LAB-USER"}
+                    {"name":"Mira","is_user":false,"is_system":true,"mes":"HIDDEN-LAB-OWNER","tool_calls":[{"id":"hidden-call","name":"fixture_lookup","parameters":"{}"}]}
+                    {"role":"tool","tool_call_id":"hidden-call","mes":"HIDDEN-LAB-RESULT"}
+                    {"name":"Mira","is_user":false,"mes":"TOOL-BOUND-LAB-TEXT","tool_calls":[{"id":"visible-call","name":"fixture_lookup","parameters":"{}"}]}
+                    {"role":"tool","tool_call_id":"visible-call","mes":"VISIBLE-OLD-LAB-RESULT"}
+                    {"name":"Mira","is_user":false,"mes":"Visible follow-up narrative"}
+                """.trimIndent()
+                val imported = TavernChatJsonl.read(jsonl.reader(), assistant.id, "Tavern hidden fixture")
+                val repo = GlobalContext.get().get<ConversationRepository>()
+                repo.insertConversation(imported)
+                extraConversations += imported.id
+                val activityContext = instrumentation.targetContext
+                scenario = ActivityScenario.launch(conversationIntent(activityContext, imported.id.toString()))
+                waitFor { findText("Visible follow-up narrative") != null }
+                suspend fun send(text: String): String {
+                    setText("", text)
+                    click(activityContext.getString(R.string.send))
+                    val body = withContext(Dispatchers.IO) { server.bodies.poll(15, TimeUnit.SECONDS) }
+                    assertEquals("POST /v1/chat/completions HTTP/1.1", server.requestLines.poll())
+                    return checkNotNull(body)
+                }
+                val stripped = send("Continue with only ordinary history.")
+                assertTrue(stripped.contains("Visible follow-up narrative"))
+                assertFalse(stripped.contains("HIDDEN-LAB-"))
+                assertFalse(stripped.contains("VISIBLE-OLD-LAB-RESULT"))
+                assertFalse(stripped.contains("TOOL-BOUND-LAB-TEXT"))
+                waitFor { findText(reply) != null }
+                withTimeout(10_000) {
+                    service.contextRequestStore.observe(imported.id).first { rows -> rows.any { it.generationStatus == "completed" } }
+                }
+                settings.update { current -> current.copy(assistants = current.assistants.map {
+                    if (it.id == assistant.id) it.copy(tavernProfile = profile.copy(preset = preset(false))) else it
+                }) }
+                val normal = send("Continue with completed old tools.")
+                assertFalse(normal.contains("HIDDEN-LAB-"))
+                assertTrue(normal.contains("VISIBLE-OLD-LAB-RESULT"))
+                assertTrue(normal.contains("visible-call"))
+                val stored = checkNotNull(repo.getConversationById(imported.id))
+                assertTrue(stored.currentMessages.any { it.contextState.excluded && it.toText().contains("HIDDEN-LAB-USER") })
+                assertTrue(stored.currentMessages.any { it.contextState.excluded && it.getTools().any { tool -> tool.toolCallId == "hidden-call" && tool.isExecuted } })
+                assertTrue(stored.currentMessages.any { !it.contextState.excluded && it.getTools().any { tool -> tool.toolCallId == "visible-call" } })
+                val storedArchive = withTimeout(10_000) {
+                    service.contextRequestStore.observe(imported.id).first { rows -> rows.count { it.generationStatus == "completed" } == 2 }
+                }
+                assertEquals(2, storedArchive.size)
+                assertTrue(server.bodies.isEmpty())
+                File(checkNotNull(activityContext.getExternalFilesDir(null)), "rikka-tavern-visibility-evidence.json").writeText(buildJsonObject {
+                    put("strip_enabled", Json.parseToJsonElement(stripped))
+                    put("strip_disabled", Json.parseToJsonElement(normal))
+                    put("hidden_history_retained", true)
+                }.toString())
+            } finally {
+                settings.update { latest -> latest.copy(
+                    assistantId = initialSettings.assistantId,
+                    providers = latest.providers.filterNot { it.id == provider.id },
+                    enableAutoTitle = initialSettings.enableAutoTitle,
+                    enableSuggestion = initialSettings.enableSuggestion,
+                    enableAutoCompress = initialSettings.enableAutoCompress,
+                ) }
             }
         }
     }
@@ -1260,11 +1546,15 @@ class ContextWorkbenchUiTest {
         }
     }
 
-    private fun waitFor(waitForIdle: Boolean = true, condition: () -> Boolean) {
+    private fun waitFor(
+        waitForIdle: Boolean = true,
+        failureScreenshot: String = "context-v2-ui-failure.png",
+        condition: () -> Boolean,
+    ) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (!condition()) {
             if (SystemClock.uptimeMillis() >= deadline) {
-                screenshot("context-v2-ui-failure.png", waitForIdle)
+                screenshot(failureScreenshot, waitForIdle)
                 error("UI condition timed out")
             }
             SystemClock.sleep(50)

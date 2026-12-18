@@ -15,6 +15,7 @@ import me.rerere.mediagen.model.MediaGenerationStatus
 import me.rerere.mediagen.model.MediaGenerationTask
 import me.rerere.mediagen.model.MediaGenerationUsage
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
+import me.rerere.mediagen.provider.providers.executeImages
 import me.rerere.mediagen.provider.providers.executeJson
 import me.rerere.mediagen.provider.providers.long
 import me.rerere.mediagen.provider.providers.obj
@@ -41,7 +42,8 @@ internal class OpenRouterImageGeneration(
         // 本地图片要读出来编码成 data URI
         val body = withContext(Dispatchers.IO) { buildBody(model, request) }
         val httpRequest = setting.request("/images").postJson(body).build()
-        return parseTask(client.executeJson(httpRequest, id), model.modelId)
+        return request.imageDirectory?.let { client.executeImages(httpRequest, id, model.modelId, it) }
+            ?: parseTask(client.executeJson(httpRequest, id), model.modelId)
     }
 
     internal fun buildBody(
@@ -68,9 +70,12 @@ internal class OpenRouterImageGeneration(
     internal fun parseTask(root: JsonObject, fallbackModel: String? = null): MediaGenerationTask {
         val items = (root["data"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
         val outputs = items.mapNotNull { item ->
-            val base64 = item.string("b64_json") ?: return@mapNotNull null
+            val base64 = item.string("b64_json")?.takeIf(String::isNotBlank)
+            val url = item.string("url")?.takeIf(String::isNotBlank)
+            if (base64 == null && url == null) return@mapNotNull null
             MediaGenerationOutput(
-                data = Base64.decode(base64),
+                data = base64?.let { Base64.decode(it.substringAfter("base64,")) },
+                url = url,
                 mimeType = item.string("media_type") ?: "image/png",
             )
         }

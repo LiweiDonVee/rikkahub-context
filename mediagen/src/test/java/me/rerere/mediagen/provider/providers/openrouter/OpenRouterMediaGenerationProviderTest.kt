@@ -46,6 +46,17 @@ class OpenRouterMediaGenerationProviderTest {
     private fun parse(json: String): JsonObject = mediaGenerationJson.parseToJsonElement(json).jsonObject
 
     @Test
+    fun imageUrlIsUsableWhenAnEndpointOmitsInlineBytes() {
+        val image = OpenRouterImageGeneration(client).parseTask(
+            parse("""{"data":[{"b64_json":"","url":"https://cdn.invalid/sample.jpg","media_type":"image/jpeg"}]}""")
+        )
+        assertEquals(MediaGenerationStatus.SUCCEEDED, image.status)
+        assertEquals("https://cdn.invalid/sample.jpg", image.outputs.single().url)
+        assertEquals("image/jpeg", image.outputs.single().mimeType)
+        assertNull(image.outputs.single().data)
+    }
+
+    @Test
     fun openRouterMapsImageFieldsAndReferences() {
         val local = tempFolder.newFile("ref.png").apply { writeText("png") }
         val generation = OpenRouterImageGeneration(client)

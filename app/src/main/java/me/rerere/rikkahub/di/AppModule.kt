@@ -156,6 +156,7 @@ val appModule = module {
             settingsStore = get(),
             repository = get(),
             manager = get(),
+            providerManager = get(),
             remoteFileStore = get(),
             okHttpClient = get(),
         )

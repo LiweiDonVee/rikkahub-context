@@ -13,6 +13,7 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.mediaLocations
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.service.ChatService
@@ -59,10 +60,9 @@ class AssistantVM(
     }
 
     private fun cleanupAssistantFiles(assistant: Assistant) {
-        val uris = buildList {
-            (assistant.avatar as? Avatar.Image)?.let { add(it.url.toUri()) }
-            assistant.background?.let { add(it.toUri()) }
-        }
+        val retained = settingsStore.settingsFlow.value.assistants.flatMap(Assistant::mediaLocations).toSet()
+        val uris = (assistant.mediaLocations() - retained).map { it.toUri() }
+            .filter { it.scheme == "content" || it.scheme == "file" }
 
         if (uris.isNotEmpty()) {
             filesManager.deleteChatFiles(uris)

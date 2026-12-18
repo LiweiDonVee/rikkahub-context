@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_tavern_transfer_title">Tavern chat files</string>
+    <string name="chat_tavern_transfer_explanation">JSONL exchanges the current path with Tavern. A Rikka branch archive transfers the full chat tree. A project ZIP includes the roleplay profile and local assets. Imports open a new chat.</string>
+    <string name="chat_tavern_import_jsonl">Import Tavern JSONL</string>
+    <string name="chat_tavern_export_jsonl">Export current path as JSONL</string>
+    <string name="chat_tavern_import_archive">Import Rikka branch archive</string>
+    <string name="chat_tavern_export_archive">Export Rikka branch archive</string>
+    <string name="chat_tavern_imported_title">Tavern chat</string>
+    <string name="chat_tavern_transfer_success">Chat file transfer complete</string>
+    <string name="chat_tavern_transfer_invalid">The chat file format is invalid.</string>
+    <string name="chat_tavern_transfer_failed">Could not transfer the chat file.</string>
+    <string name="chat_tavern_import_project">Import Tavern project ZIP</string>
+    <string name="chat_tavern_export_project">Export Tavern project ZIP</string>
+    <string name="chat_tavern_author_note">Author’s note</string>
+    <string name="chat_tavern_note_text">Note</string>
+    <string name="chat_tavern_note_position">Placement</string>
+    <string name="chat_tavern_note_role">Message role</string>
+    <string name="chat_tavern_note_after_scenario">After scenario</string>
+    <string name="chat_tavern_note_in_chat">In chat</string>
+    <string name="chat_tavern_note_before_scenario">Before scenario</string>
+    <string name="chat_tavern_note_system">System</string>
+    <string name="chat_tavern_note_user">User</string>
+    <string name="chat_tavern_note_assistant">Assistant</string>
+    <string name="chat_tavern_note_depth">Depth in chat</string>
+    <string name="chat_tavern_note_interval">Every N user turns (0 to disable)</string>
+</resources>

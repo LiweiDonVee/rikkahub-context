@@ -1,0 +1,70 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "Mira",
+    "description": "DESC-{{char}}-{{user}}",
+    "personality": "PERSONA-CALM",
+    "scenario": "SCENE-LANTERN",
+    "first_mes": "GREETING-PRIMARY {{user}}",
+    "alternate_greetings": ["GREETING-ALT-ONE {{user}}", "GREETING-ALT-TWO {{user}}"],
+    "mes_example": "<START>\n{{user}}: EXAMPLE-QUESTION\n{{char}}: EXAMPLE-ANSWER",
+    "creator_notes": "",
+    "system_prompt": "",
+    "post_history_instructions": "",
+    "tags": [],
+    "creator": "Synthetic fixture",
+    "character_version": "1",
+    "group_only_greetings": [],
+    "extensions": {},
+    "character_book": {
+      "name": "Mira Lore",
+      "description": "Synthetic lore for the Mira fixture",
+      "scan_depth": 2,
+      "token_budget": 256,
+      "recursive_scanning": true,
+      "extensions": {},
+      "entries": [
+        {
+          "id": 0,
+          "keys": ["ember key"],
+          "secondary_keys": [],
+          "content": "LORE-BEFORE recurse key",
+          "enabled": true,
+          "insertion_order": 100,
+          "case_sensitive": false,
+          "constant": false,
+          "selective": false,
+          "position": "before_char",
+          "extensions": { "position": 0, "probability": 100 }
+        },
+        {
+          "id": 1,
+          "keys": ["recurse key"],
+          "secondary_keys": [],
+          "content": "LORE-DEPTH {{char}}",
+          "enabled": true,
+          "insertion_order": 90,
+          "case_sensitive": false,
+          "constant": false,
+          "selective": false,
+          "position": "after_char",
+          "extensions": { "position": 4, "depth": 1, "role": 0, "probability": 100 }
+        },
+        {
+          "id": 2,
+          "keys": ["absent key"],
+          "secondary_keys": [],
+          "content": "LORE-INACTIVE",
+          "enabled": true,
+          "insertion_order": 80,
+          "case_sensitive": false,
+          "constant": false,
+          "selective": false,
+          "position": "after_char",
+          "extensions": { "position": 1, "probability": 100 }
+        }
+      ]
+    }
+  }
+}

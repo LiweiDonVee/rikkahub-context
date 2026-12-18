@@ -2,6 +2,7 @@ package me.rerere.ai.provider
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import me.rerere.ai.registry.ImageGenerationRoute
 import kotlin.uuid.Uuid
 
 @Serializable
@@ -19,6 +20,10 @@ data class Model(
     val providerOverwrite: ProviderSetting? = null,
     // 上下文窗口大小(token)
     val contextLength: Int = 1_000_000,
+    // Distinguishes declared text-only output from the default in older saved models.
+    val outputModalitiesExplicit: Boolean = false,
+    // A media-only choice for an existing chat alias. It must keep its original chat settings.
+    val mediaImageRoute: ImageGenerationRoute? = null,
 )
 
 /**

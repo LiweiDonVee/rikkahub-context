@@ -93,7 +93,8 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.filterByKeywords
 import me.rerere.ai.provider.supportsQuota
-import me.rerere.ai.registry.ModelRegistry
+import me.rerere.ai.registry.withRegistryDefaults
+import me.rerere.ai.registry.ImageGenerationRoute
 import me.rerere.ai.ui.UIMessage
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
@@ -581,17 +582,25 @@ private fun ModelSettingsForm(
 ) {
     val pagerState = rememberPagerState { ModelFormTab.entries.size }
 
+    var typeChosen by rememberSaveable(model.id.toString()) { mutableStateOf(false) }
+    var outputChosen by rememberSaveable(model.id.toString()) { mutableStateOf(false) }
+
     fun setModelId(id: String) {
-        val inputModality = ModelRegistry.MODEL_INPUT_MODALITIES.getData(id)
-        val outputModality = ModelRegistry.MODEL_OUTPUT_MODALITIES.getData(id)
-        val abilities = ModelRegistry.MODEL_ABILITIES.getData(id)
+        val defaults = Model(modelId = id).withRegistryDefaults()
         onModelChange(
             model.copy(
                 modelId = id,
-                displayName = id,
-                inputModalities = inputModality,
-                outputModalities = outputModality,
-                abilities = abilities
+                displayName = if (model.displayName.isBlank() || model.displayName == model.modelId) id else model.displayName,
+                type = if (typeChosen || parentProvider !is ProviderSetting.OpenAI) model.type else defaults.type,
+                inputModalities = defaults.inputModalities,
+                outputModalities = when {
+                    outputChosen -> model.outputModalities
+                    parentProvider !is ProviderSetting.OpenAI && defaults.type == ModelType.IMAGE -> listOf(Modality.TEXT)
+                    else -> defaults.outputModalities
+                },
+                outputModalitiesExplicit = true,
+                mediaImageRoute = null,
+                abilities = defaults.abilities,
             )
         )
     }
@@ -650,7 +659,8 @@ private fun ModelSettingsForm(
                         ModelTypeSelector(
                             selectedType = model.type,
                             onTypeSelected = {
-                                onModelChange(model.copy(type = it))
+                                typeChosen = true
+                                onModelChange(model.copy(type = it, outputModalitiesExplicit = true, mediaImageRoute = null))
                             }
                         )
 
@@ -662,7 +672,8 @@ private fun ModelSettingsForm(
                             },
                             outputModalities = model.outputModalities,
                             onUpdateOutputModalities = {
-                                onModelChange(model.copy(outputModalities = it))
+                                outputChosen = true
+                                onModelChange(model.copy(outputModalities = it, outputModalitiesExplicit = true, mediaImageRoute = null))
                             }
                         )
 
@@ -693,6 +704,36 @@ private fun ModelSettingsForm(
                             .padding(vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
+                        val source = model.providerOverwrite ?: parentProvider
+                        if (model.type != ModelType.EMBEDDING &&
+                            (source is ProviderSetting.OpenAI || source is ProviderSetting.Google)
+                        ) {
+                            Text(stringResource(R.string.media_model_route), style = MaterialTheme.typography.titleSmall)
+                            ConnectedChoiceButtons(
+                                options = buildList<ImageGenerationRoute?> {
+                                    add(null)
+                                    if (source is ProviderSetting.OpenAI) add(ImageGenerationRoute.IMAGES)
+                                    add(ImageGenerationRoute.CHAT)
+                                },
+                                selected = model.mediaImageRoute,
+                                onSelect = { onModelChange(model.copy(mediaImageRoute = it)) },
+                            ) { route, selected ->
+                                ConnectedChoiceLabel(
+                                    text = when (route) {
+                                        null -> stringResource(R.string.media_model_auto)
+                                        ImageGenerationRoute.IMAGES -> "Images"
+                                        ImageGenerationRoute.CHAT -> if (source is ProviderSetting.Google) "Gemini" else "Chat"
+                                    },
+                                    selected = selected,
+                                )
+                            }
+                            Text(
+                                stringResource(R.string.media_model_route_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
                         // 覆盖配置是提供商的独立副本，账号凭据不能复制出去，账号型提供商不支持覆盖
                         if (parentProvider !is ProviderSetting.Account) {
                             ProviderOverrideSettings(
@@ -765,18 +806,7 @@ private fun AddModelButton(
             remoteModels = remoteModels,
             onRefresh = onRefresh,
             selectedModels = selectedModels,
-            onModelSelected = { model ->
-                val inputModalities = ModelRegistry.MODEL_INPUT_MODALITIES.getData(model.modelId)
-                val outputModalities = ModelRegistry.MODEL_OUTPUT_MODALITIES.getData(model.modelId)
-                val abilities = ModelRegistry.MODEL_ABILITIES.getData(model.modelId)
-                onAddModel(
-                    model.copy(
-                        inputModalities = inputModalities,
-                        outputModalities = outputModalities,
-                        abilities = abilities
-                    )
-                )
-            },
+            onModelSelected = { model -> onAddModel(model.withRegistryDefaults()) },
             onModelDeselected = { model ->
                 onRemoveModel(model)
             },
@@ -785,13 +815,7 @@ private fun AddModelButton(
                     parentProvider.copyProvider(
                         models = parentProvider.models + it.filter { model ->
                             parentProvider.models.none { existing -> existing.modelId == model.modelId }
-                        }.map { model ->
-                            model.copy(
-                                inputModalities = ModelRegistry.MODEL_INPUT_MODALITIES.getData(model.modelId),
-                                outputModalities = ModelRegistry.MODEL_OUTPUT_MODALITIES.getData(model.modelId),
-                                abilities = ModelRegistry.MODEL_ABILITIES.getData(model.modelId)
-                            )
-                        }
+                        }.map { model -> model.withRegistryDefaults() }
                     )
                 )
             },
@@ -1041,13 +1065,7 @@ private fun ModelPicker(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        val modelMeta = remember(it) {
-                                            it.copy(
-                                                inputModalities = ModelRegistry.MODEL_INPUT_MODALITIES.getData(it.modelId),
-                                                outputModalities = ModelRegistry.MODEL_OUTPUT_MODALITIES.getData(it.modelId),
-                                                abilities = ModelRegistry.MODEL_ABILITIES.getData(it.modelId),
-                                            )
-                                        }
+                                        val modelMeta = remember(it) { it.withRegistryDefaults() }
                                         ModelModalityTag(
                                             model = modelMeta,
                                         )

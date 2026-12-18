@@ -16,6 +16,7 @@ import me.rerere.mediagen.model.MediaGenerationTask
 import me.rerere.mediagen.model.MediaGenerationUsage
 import me.rerere.mediagen.provider.MediaGenerationProvider
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
+import me.rerere.mediagen.provider.providers.executeImages
 import me.rerere.mediagen.provider.providers.executeJson
 import me.rerere.mediagen.provider.providers.imageMimeType
 import me.rerere.mediagen.provider.providers.long
@@ -52,7 +53,8 @@ class OpenAIMediaGenerationProvider(
         } else {
             builder.url("$baseUrl/images/edits").post(buildEditBody(setting, model, request))
         }.build()
-        parseTask(client.executeJson(httpRequest, id), model.modelId)
+        request.imageDirectory?.let { client.executeImages(httpRequest, id, model.modelId, it) }
+            ?: parseTask(client.executeJson(httpRequest, id), model.modelId)
     }
 
     internal fun buildGenerationBody(

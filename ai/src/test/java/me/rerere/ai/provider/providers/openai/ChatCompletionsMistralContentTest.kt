@@ -1,10 +1,8 @@
 package me.rerere.ai.provider.providers.openai
 
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.StreamChunk
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.json
@@ -48,7 +46,7 @@ class ChatCompletionsMistralContentTest {
             """{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"think "},{"type":"text","text":"more"}]},{"type":"text","text":"Answer"}]}"""
         ).jsonObject
 
-        val parsed = invokeParseMessage(message)
+        val parsed = ChatCompletionsAPI(OkHttpClient(), KeyRoulette.default()).parseMessage(message)
 
         assertEquals("think more", parsed.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
         assertEquals("Answer", parsed.parts.filterIsInstance<UIMessagePart.Text>().single().text)
@@ -60,10 +58,4 @@ class ChatCompletionsMistralContentTest {
         assertEquals(ChatCompletionsContent("Hi", null), parsed)
     }
 
-    private fun invokeParseMessage(message: JsonObject): UIMessage {
-        val api = ChatCompletionsAPI(OkHttpClient(), KeyRoulette.default())
-        val method = ChatCompletionsAPI::class.java.getDeclaredMethod("parseMessage", JsonObject::class.java)
-        method.isAccessible = true
-        return method.invoke(api, message) as UIMessage
-    }
 }

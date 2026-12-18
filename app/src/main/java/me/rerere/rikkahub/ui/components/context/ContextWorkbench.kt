@@ -31,6 +31,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.*
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.RequestReviewGate
+import me.rerere.rikkahub.data.ai.TAVERN_WORLD_INFO_SOURCE
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.local.askUserQuestions
 import me.rerere.rikkahub.data.db.entity.ContextRequestEntity
@@ -304,7 +305,9 @@ private fun ContextInspector(snapshots: List<ContextRequestEntity>, messageId: U
         else {
             ContextChoice("请求", selected?.let { "${it.createdAt} · ${it.protocol}" }.orEmpty(), options.map { it.id to "${it.createdAt} · ${it.protocol} · ${it.id.take(8)}" }) { selectedId = it }
             selected?.let { record ->
+                val sources = remember(record.sources) { JsonInstant.decodeFromString<List<ContextSource>>(record.sources) }
                 Text("${record.model}\n${record.endpoint}\n${record.transportStatus} · ${record.generationStatus} · attempts=${record.attempts}", style = MaterialTheme.typography.bodySmall)
+                TavernWorldInfoEvidence(sources.filter { it.kind == TAVERN_WORLD_INFO_SOURCE }.map { it.description })
                 Text("正文 SHA-256：${record.bodySha256}", style = MaterialTheme.typography.labelSmall)
                 if (record.rawEdited) Text("发送前已编辑原始正文。来源关联表示构建来源，修改后的字段可能不再与来源一一对应。")
                 if (record.redactedPaths != "[]") Text("认证字段已隐藏：${record.redactedPaths}")
@@ -316,7 +319,7 @@ private fun ContextInspector(snapshots: List<ContextRequestEntity>, messageId: U
                 Text("排除记录", style = MaterialTheme.typography.titleSmall)
                 JsonTree(JsonInstant.parseToJsonElement(record.exclusions), "未进入构建上下文")
                 Text("来源", style = MaterialTheme.typography.titleSmall)
-                JsonInstant.decodeFromString<List<ContextSource>>(record.sources).forEach { source ->
+                sources.filter { it.kind != TAVERN_WORLD_INFO_SOURCE }.forEach { source ->
                     TextButton(onClick = { onSource(source) }) { Text("${source.description} · ${source.messageId.take(8)}") }
                     source.skillName?.let { name -> TextButton(onClick = { onSkill(name) }) { Text("Skill 来源：$name") } }
                 }
@@ -362,6 +365,7 @@ fun RequestPreviewDialog(gate: RequestReviewGate, onDismiss: () -> Unit, onSend:
                 if (preview == null) { if (failure == null) CircularProgressIndicator() else Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error) }
                 else {
                     CardGroup { item(headlineContent = { Text(preview!!.protocol) }, supportingContent = { Text(preview!!.endpoint) }, leadingContent = { CardGroupIcon(HugeIcons.Code) }) }
+                    TavernWorldInfoEvidence(preview!!.worldInfo)
                     if (preview!!.notices.isNotEmpty()) CardGroup(title = { Text("思考携带说明") }) {
                         preview!!.notices.forEach { notice -> item(headlineContent = { Text(notice) }, leadingContent = { CardGroupIcon(HugeIcons.Brain02) }) }
                     }
@@ -373,6 +377,14 @@ fun RequestPreviewDialog(gate: RequestReviewGate, onDismiss: () -> Unit, onSend:
             }
     }
     DisposableEffect(gate) { onDispose { gate.cancel() } }
+}
+
+@Composable
+private fun TavernWorldInfoEvidence(entries: List<String>) {
+    if (entries.isEmpty()) return
+    CardGroup(title = { Text("本次命中的世界书") }) {
+        entries.forEach { entry -> item(headlineContent = { Text(entry) }) }
+    }
 }
 
 /** Shared renderer for an unsent preview and the recorded wire body. */

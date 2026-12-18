@@ -159,13 +159,7 @@ internal fun AssistantBasicContent(
             ) {
                 OutlinedTextField(
                     value = assistant.name,
-                    onValueChange = {
-                        onUpdate(
-                            assistant.copy(
-                                name = it
-                            )
-                        )
-                    },
+                    onValueChange = vm::updateName,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )

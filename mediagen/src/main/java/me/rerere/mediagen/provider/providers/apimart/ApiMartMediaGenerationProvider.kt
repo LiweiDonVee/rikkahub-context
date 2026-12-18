@@ -121,4 +121,4 @@ class ApiMartMediaGenerationProvider(
 }
 
 internal fun MediaGenerationProviderSetting.ApiMart.request(path: String): Request.Builder =
-    bearerRequest("${baseUrl.trimEnd('/')}$path", apiKey)
+    bearerRequest("${baseUrl.trimEnd('/')}$path", apiKey, requestHeaders)

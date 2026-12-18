@@ -1,0 +1,8 @@
+<resources>
+    <string name="media_creation_page_open_image">Open original image</string>
+    <string name="media_creation_page_open_video">Play video</string>
+    <string name="media_creation_page_preview_failed">Preview unavailable. You can still save the original file.</string>
+    <string name="media_creation_page_select_output">Result %1$d of %2$d</string>
+    <string name="media_creation_error_invalid_image">No valid image was found in the response.</string>
+    <string name="media_creation_images_partial">Saved %1$d. Could not open %2$d more.</string>
+</resources>

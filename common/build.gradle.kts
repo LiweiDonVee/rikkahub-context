@@ -18,6 +18,7 @@ dependencies {
     // okhttp
     api(libs.okhttp)
     api(libs.okhttp.sse)
+    implementation(libs.moshi)
     api(libs.okhttp.logging)
 
     // kotlinx

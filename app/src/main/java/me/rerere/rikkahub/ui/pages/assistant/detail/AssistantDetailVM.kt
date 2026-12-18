@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
@@ -21,13 +22,15 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.Tag
+import me.rerere.rikkahub.data.model.TavernProfile
+import me.rerere.rikkahub.data.model.mediaLocations
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.data.skills.SkillMetadata
+import me.rerere.rikkahub.data.tavern.TavernProfileCodec
 import kotlin.uuid.Uuid
 
 private const val TAG = "AssistantDetailVM"
@@ -191,6 +194,37 @@ class AssistantDetailVM(
         }
     }
 
+    suspend fun saveTavernProfile(expected: Assistant, profile: TavernProfile, name: String = expected.name) {
+        settingsStore.update { settings ->
+            val stored = settings.assistants.firstOrNull { it.id == assistantId }
+                ?: throw StaleRoleplayProfile()
+            val renaming = name != expected.name
+            if (stored.tavernProfile != expected.tavernProfile || (renaming && stored.name != expected.name)) {
+                throw StaleRoleplayProfile()
+            }
+            val updated = stored.copy(tavernProfile = profile, name = if (renaming) name else stored.name)
+            settings.copy(assistants = settings.assistants.map { if (it.id == assistantId) updated else it })
+        }
+    }
+
+    fun updateName(name: String) {
+        viewModelScope.launch {
+            settingsStore.update { settings ->
+                settings.copy(assistants = settings.assistants.map { assistant ->
+                    if (assistant.id != assistantId) return@map assistant
+                    val profile = assistant.tavernProfile?.let {
+                        if (name.isBlank()) {
+                            it
+                        } else {
+                            TavernProfileCodec.updateCard(it, mapOf("name" to JsonPrimitive(name)))
+                        }
+                    }
+                    assistant.copy(name = name, tavernProfile = profile)
+                })
+            }
+        }
+    }
+
     fun update(assistant: Assistant) {
         viewModelScope.launch {
             var replaced: Assistant? = null
@@ -198,16 +232,13 @@ class AssistantDetailVM(
                 settings.copy(assistants = settings.assistants.map {
                     if (it.id == assistant.id) {
                         replaced = it
-                        assistant
+                        assistant.copy(name = it.name, tavernProfile = it.tavernProfile)
                     } else {
                         it
                     }
                 })
             }
-            replaced?.let { old ->
-                checkAvatarDelete(old = old, new = assistant) // 删除旧头像
-                checkBackgroundDelete(old = old, new = assistant) // 删除旧背景
-            }
+            replaced?.let(::cleanupReplacedMedia)
         }
     }
 
@@ -232,25 +263,10 @@ class AssistantDetailVM(
         }
     }
 
-    fun checkAvatarDelete(old: Assistant, new: Assistant) {
-        if (old.avatar is Avatar.Image && old.avatar != new.avatar) {
-            filesManager.deleteChatFiles(listOf(old.avatar.url.toUri()))
-        }
-    }
-
-    fun checkBackgroundDelete(old: Assistant, new: Assistant) {
-        val oldBackground = old.background
-        val newBackground = new.background
-
-        if (oldBackground != null && oldBackground != newBackground) {
-            try {
-                val oldUri = oldBackground.toUri()
-                if (oldUri.scheme == "content" || oldUri.scheme == "file") {
-                    filesManager.deleteChatFiles(listOf(oldUri))
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to delete background file: $oldBackground", e)
-            }
-        }
+    private fun cleanupReplacedMedia(old: Assistant) {
+        val retained = settingsStore.settingsFlow.value.assistants.flatMap(Assistant::mediaLocations).toSet()
+        val unused = (old.mediaLocations() - retained).map { it.toUri() }
+            .filter { it.scheme == "content" || it.scheme == "file" }
+        if (unused.isNotEmpty()) filesManager.deleteChatFiles(unused)
     }
 }

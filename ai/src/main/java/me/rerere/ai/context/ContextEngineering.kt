@@ -26,6 +26,7 @@ data class ContextMessageState(
     val invalidOpaqueParts: Set<Int> = emptySet(),
     val manualToolExecution: Boolean = false,
     val requestSelection: ContextSelection? = null,
+    val tavernWorldState: JsonObject? = null,
 )
 
 @Serializable
@@ -35,6 +36,7 @@ data class ContextSource(
     val partIndex: Int? = null,
     val description: String = "",
     val skillName: String? = null,
+    val kind: String? = null,
 )
 
 @Serializable

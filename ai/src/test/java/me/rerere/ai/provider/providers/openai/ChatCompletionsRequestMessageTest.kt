@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.openai
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -62,13 +63,19 @@ class ChatCompletionsRequestMessageTest {
         ) as JsonArray
     }
 
-    private fun invokeParseMessage(message: JsonObject): UIMessage {
-        val method = ChatCompletionsAPI::class.java.getDeclaredMethod(
-            "parseMessage",
-            JsonObject::class.java,
-        )
-        method.isAccessible = true
-        return method.invoke(api, message) as UIMessage
+    @Test
+    fun `image replies include content URLs once and text chat does not fetch remote images`() {
+        val reply = Json.parseToJsonElement("""
+            {"role":"assistant",
+             "images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}],
+             "content":[{"type":"image_url","image_url":"data:image/png;base64,AQID"},
+                        {"type":"image_url","image_url":{"url":"https://images.invalid/art.png"}},
+                        {"type":"image_url","image_url":"file:///ignored"}]}
+        """).jsonObject
+        val regular = api.parseMessage(reply).parts.filterIsInstance<UIMessagePart.Image>()
+        val output = api.parseMessage(reply, allowImageUrls = true).parts.filterIsInstance<UIMessagePart.Image>()
+        assertEquals("data:image/png;base64,AQID", regular.single().url)
+        assertEquals(listOf(regular.single().url, "https://images.invalid/art.png"), output.map { it.url })
     }
 
     @Test
@@ -493,7 +500,7 @@ class ChatCompletionsRequestMessageTest {
                 put("index", 0)
             })
         }
-        val parsed = invokeParseMessage(buildJsonObject {
+        val parsed = api.parseMessage(buildJsonObject {
             put("role", "assistant")
             put("content", "")
             put("reasoning", "thinking")

@@ -73,6 +73,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
@@ -331,6 +332,17 @@ private fun ChatPageContent(
     var comparisonTree by remember(conversation.id) { mutableStateOf<ConversationTree?>(null) }
     var changingBranch by remember { mutableStateOf(false) }
     val repository: ConversationRepository = koinInject()
+    var showTavernTransfer by rememberSaveable(conversation.id) { mutableStateOf(false) }
+    TavernChatTransfer(
+        visible = showTavernTransfer,
+        assistant = assistant,
+        conversation = conversation,
+        canExport = conversation.messageNodes.isNotEmpty() && loadingJob == null,
+        repository = repository,
+        navigator = navController,
+        onDismiss = { showTavernTransfer = false },
+        onSaveNote = { contextService.updateTavernAuthorNote(conversation.id, it) },
+    )
     val branchError = stringResource(R.string.chat_branch_tree_error)
     val branchCreated = stringResource(R.string.chat_branch_tree_created)
     val conversationForkError = stringResource(R.string.chat_branch_create_conversation_error)
@@ -473,6 +485,7 @@ private fun ChatPageContent(
                     },
                     onShowBranchTree = { showBranchTree = true },
                     onShowQuestions = { showQuestions = true },
+                    onTavernTransfer = { showTavernTransfer = true },
                     onExport = {
                         // 跟消息上的分享一样进入多选，默认全选，用户可以再挑
                         previewMode = false
@@ -769,6 +782,7 @@ private fun TopBar(
     onShowOverview: () -> Unit,
     onShowBranchTree: () -> Unit,
     onShowQuestions: () -> Unit,
+    onTavernTransfer: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
     onUpdateTitle: (String) -> Unit
@@ -853,6 +867,7 @@ private fun TopBar(
                     onShowOverview = onShowOverview,
                     onShowBranchTree = onShowBranchTree,
                     onShowQuestions = onShowQuestions,
+                    onTavernTransfer = onTavernTransfer,
                     onExport = onExport,
                     onDelete = onDelete,
                 )
@@ -905,6 +920,7 @@ private fun ChatPageMenu(
     onShowOverview: () -> Unit,
     onShowBranchTree: () -> Unit,
     onShowQuestions: () -> Unit,
+    onTavernTransfer: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -947,19 +963,19 @@ private fun ChatPageMenu(
             onDismissRequest = { expanded = false },
         ) {
             DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 2)) {
-                MenuItem(text = "插入上下文", icon = HugeIcons.MessageAdd01, index = 0, count = 5, itemEnabled = true, onClick = onInsertContext)
+                MenuItem(text = "插入上下文", icon = HugeIcons.MessageAdd01, index = 0, count = 6, itemEnabled = true, onClick = onInsertContext)
                 MenuItem(
                     text = stringResource(R.string.chat_page_conversation_map),
                     icon = HugeIcons.LeftToRightListBullet,
                     index = 1,
-                    count = 5,
+                    count = 6,
                     onClick = onShowOverview,
                 )
                 MenuItem(
                     text = stringResource(R.string.chat_branch_tree_title),
                     icon = HugeIcons.GitFork,
                     index = 2,
-                    count = 5,
+                    count = 6,
                     itemEnabled = true,
                     onClick = onShowBranchTree,
                 )
@@ -967,15 +983,23 @@ private fun ChatPageMenu(
                     text = stringResource(R.string.chat_questions_title),
                     icon = HugeIcons.BubbleChatQuestion,
                     index = 3,
-                    count = 5,
+                    count = 6,
                     onClick = onShowQuestions,
                 )
                 MenuItem(
                     text = stringResource(R.string.export_title),
                     icon = HugeIcons.Share04,
                     index = 4,
-                    count = 5,
+                    count = 6,
                     onClick = onExport,
+                )
+                MenuItem(
+                    text = stringResource(R.string.chat_tavern_transfer_title),
+                    icon = HugeIcons.File02,
+                    index = 5,
+                    count = 6,
+                    itemEnabled = true,
+                    onClick = onTavernTransfer,
                 )
             }
             Spacer(Modifier.height(MenuDefaults.GroupSpacing))

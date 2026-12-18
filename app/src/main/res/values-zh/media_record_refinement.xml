@@ -1,0 +1,8 @@
+<resources>
+    <string name="media_creation_page_open_image">查看原图</string>
+    <string name="media_creation_page_open_video">播放视频</string>
+    <string name="media_creation_page_preview_failed">无法显示预览，仍可保存原文件</string>
+    <string name="media_creation_page_select_output">第 %1$d 项结果，共 %2$d 项</string>
+    <string name="media_creation_error_invalid_image">没有识别出有效的图片，请检查接口返回的内容。</string>
+    <string name="media_creation_images_partial">已保留 %1$d 张图片，另有 %2$d 张未能读取。</string>
+</resources>

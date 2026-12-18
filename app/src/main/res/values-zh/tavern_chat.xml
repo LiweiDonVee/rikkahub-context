@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_tavern_transfer_title">Tavern 聊天文件</string>
+    <string name="chat_tavern_transfer_explanation">JSONL 用于与 Tavern 交换当前路径。Rikka 分支归档可迁移整个聊天树。项目 ZIP 同时包含角色扮演资料和本地素材。导入会打开新聊天。</string>
+    <string name="chat_tavern_import_jsonl">导入 Tavern JSONL</string>
+    <string name="chat_tavern_export_jsonl">将当前路径导出为 JSONL</string>
+    <string name="chat_tavern_import_archive">导入 Rikka 分支归档</string>
+    <string name="chat_tavern_export_archive">导出 Rikka 分支归档</string>
+    <string name="chat_tavern_imported_title">Tavern 聊天</string>
+    <string name="chat_tavern_transfer_success">聊天文件传输完成</string>
+    <string name="chat_tavern_transfer_invalid">聊天文件格式无效。</string>
+    <string name="chat_tavern_transfer_failed">无法传输聊天文件。</string>
+    <string name="chat_tavern_import_project">导入 Tavern 项目 ZIP</string>
+    <string name="chat_tavern_export_project">导出 Tavern 项目 ZIP</string>
+    <string name="chat_tavern_author_note">作者注记</string>
+    <string name="chat_tavern_note_text">注记内容</string>
+    <string name="chat_tavern_note_position">放置位置</string>
+    <string name="chat_tavern_note_role">消息角色</string>
+    <string name="chat_tavern_note_after_scenario">场景之后</string>
+    <string name="chat_tavern_note_in_chat">聊天历史内</string>
+    <string name="chat_tavern_note_before_scenario">场景之前</string>
+    <string name="chat_tavern_note_system">系统</string>
+    <string name="chat_tavern_note_user">用户</string>
+    <string name="chat_tavern_note_assistant">助手</string>
+    <string name="chat_tavern_note_depth">聊天内深度</string>
+    <string name="chat_tavern_note_interval">每 N 个用户回合加入（0 为停用）</string>
+</resources>

@@ -5,6 +5,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
@@ -40,6 +41,9 @@ data class UIMessage(
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
+    @Transient
+    val requestName: String? = null,
+    val tavernSource: TavernMessageSource? = null,
 ) {
     fun summaryAsText(maxLength: Int = Int.MAX_VALUE): String {
         val text = "[${role.name}]: " + parts.joinToString(separator = "\n") { part ->
@@ -127,6 +131,27 @@ data class UIMessage(
         )
     }
 }
+
+/** Local JSONL provenance for round-tripping fields outside the native message model. */
+@Serializable
+data class TavernMessageSource(
+    val origin: Uuid,
+    val recordIndex: Int,
+    val record: JsonObject,
+    val swipeDetails: JsonObject? = null,
+    val legacyToolFloor: TavernLegacyToolFloor? = null,
+    val originalSelectedSwipe: TavernSelectedSwipe? = null,
+)
+
+@Serializable
+data class TavernSelectedSwipe(val storedText: String, val displayedText: String)
+
+@Serializable
+data class TavernLegacyToolFloor(
+    val recordIndex: Int,
+    val record: JsonObject,
+    val standalone: Boolean,
+)
 
 /**
  * 消息上保存的模型名称快照, 对应 [Model.modelId] 与 [Model.displayName]

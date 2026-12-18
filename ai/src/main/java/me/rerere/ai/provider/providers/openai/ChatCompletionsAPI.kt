@@ -63,6 +63,7 @@ import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.sse.newEventSource
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -78,11 +79,11 @@ class ChatCompletionsAPI(
     private val client: OkHttpClient,
     private val keyRoulette: KeyRoulette
 ) : OpenAIImpl {
-    override suspend fun generateText(
+    internal suspend fun buildNonStreamingRequest(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): TextGenerationResult = withContext(Dispatchers.IO) {
+    ): Request {
         val requestBody =
             buildChatCompletionRequest(
                 messages = messages,
@@ -95,7 +96,7 @@ class ChatCompletionsAPI(
             "${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}",
             requestBody
         )
-        val request = Request.Builder()
+        return Request.Builder()
             .url("${providerSetting.baseUrl}${providerSetting.chatCompletionsPath}")
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .post(serializedBody.toRequestBody("application/json".toMediaType()))
@@ -107,7 +108,14 @@ class ChatCompletionsAPI(
             .configureReferHeaders(providerSetting.baseUrl)
             .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
             .build()
+    }
 
+    override suspend fun generateText(
+        providerSetting: ProviderSetting.OpenAI,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+    ): TextGenerationResult = withContext(Dispatchers.IO) {
+        val request = buildNonStreamingRequest(providerSetting, messages, params)
         Log.i(TAG, "generateText: request prepared")
 
         val response = client.newCall(request).await()
@@ -133,7 +141,7 @@ class ChatCompletionsAPI(
         TextGenerationResult(
             id = id,
             model = model,
-            message = parseMessage(message),
+            message = parseMessage(message, allowImageUrls = Modality.IMAGE in params.model.outputModalities),
             finishReason = finishReason,
             usage = usage
         )
@@ -503,6 +511,7 @@ class ChatCompletionsAPI(
                         tools = group.tools,
                         reasoningParts = reasoningParts,
                         reasoningReplayFormat = reasoningReplayFormat,
+                        requestName = message.requestName,
                     )?.let { assistantMessage ->
                         add(assistantMessage)
                     }
@@ -528,6 +537,7 @@ class ChatCompletionsAPI(
                 tools = emptyList(),
                 reasoningParts = reasoningParts,
                 reasoningReplayFormat = reasoningReplayFormat,
+                requestName = message.requestName,
             )?.let { assistantMessage ->
                 add(assistantMessage)
             }
@@ -558,6 +568,7 @@ class ChatCompletionsAPI(
         tools: List<UIMessagePart.Tool>,
         reasoningParts: List<UIMessagePart.Reasoning>,
         reasoningReplayFormat: ReasoningReplayFormat,
+        requestName: String?,
     ): JsonObject? {
         val hasUsableContent = contentParts.any { part ->
             when (part) {
@@ -586,6 +597,7 @@ class ChatCompletionsAPI(
 
         return buildJsonObject {
             put("role", "assistant")
+            requestName?.let { put("name", it) }
 
             // Mistral 不接受 reasoning_content 字段，思考内容要作为 content 里的 thinking 块回传
             // https://docs.mistral.ai/capabilities/reasoning
@@ -674,6 +686,7 @@ class ChatCompletionsAPI(
     private fun JsonArrayBuilder.addNonAssistantMessage(message: UIMessage) {
         add(buildJsonObject {
             put("role", JsonPrimitive(message.role.name.lowercase()))
+            message.requestName?.let { put("name", it) }
 
             if (message.parts.isOnlyTextPart()) {
                 put("content", message.parts.filterIsInstance<UIMessagePart.Text>().first().text)
@@ -758,11 +771,10 @@ class ChatCompletionsAPI(
         }
     }
 
-    private fun parseMessage(jsonObject: JsonObject): UIMessage {
+    internal fun parseMessage(jsonObject: JsonObject, allowImageUrls: Boolean = false): UIMessage {
         val role = MessageRole.fromValueOrNull(jsonObject["role"]?.jsonPrimitiveOrNull?.contentOrNull)
             ?: MessageRole.ASSISTANT
 
-        // 也许支持其他模态的输出content?
         val parsedContent = parseChatCompletionsContent(jsonObject["content"])
         val content = parsedContent.text
         val reasoning = jsonObject["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
@@ -772,7 +784,13 @@ class ChatCompletionsAPI(
             OpenRouterReasoningMetadata(reasoningDetails = it).toMetadata()
         }
         val toolCalls = jsonObject["tool_calls"] as? JsonArray ?: JsonArray(emptyList())
-        val images = jsonObject["images"] as? JsonArray ?: JsonArray(emptyList())
+        val images = jsonObject["images"]?.jsonArrayOrNull.orEmpty()
+        // Some compatible endpoints return image_url blocks in content instead of message.images.
+        val contentImages = if (allowImageUrls) {
+            jsonObject["content"]?.jsonArrayOrNull.orEmpty().filter {
+                it.jsonObjectOrNull?.get("type")?.jsonPrimitiveOrNull?.contentOrNull == "image_url"
+            }
+        } else emptyList()
 
         return UIMessage(
             role = role,
@@ -805,15 +823,15 @@ class ChatCompletionsAPI(
                     )
                 }
                 if (content.isNotEmpty()) add(UIMessagePart.Text(content))
-                images.forEach { image ->
+                val seen = mutableSetOf<String>()
+                (images + contentImages).forEach { image ->
                     val imageObject = image.jsonObjectOrNull ?: return@forEach
-                    val type = imageObject["type"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                    if (type != "image_url") return@forEach
-                    val url =
-                        imageObject["image_url"]?.jsonObjectOrNull?.get("url")?.jsonPrimitive?.contentOrNull
-                            ?: return@forEach
-                    require(url.startsWith("data:image")) { "Only data uri is supported" }
-                    add(UIMessagePart.Image(url))
+                    val value = imageObject["image_url"] ?: return@forEach
+                    val url = value.jsonObjectOrNull?.get("url")?.jsonPrimitiveOrNull?.contentOrNull
+                        ?: value.jsonPrimitiveOrNull?.contentOrNull ?: return@forEach
+                    if ((url.startsWith("data:image/") || (allowImageUrls && url.toHttpUrlOrNull() != null)) && seen.add(url)) {
+                        add(UIMessagePart.Image(url))
+                    }
                 }
             },
             annotations = parseAnnotations(

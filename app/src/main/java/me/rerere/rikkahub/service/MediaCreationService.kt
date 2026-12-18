@@ -21,6 +21,9 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.common.http.await
+import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.util.KeyRoulette
+import me.rerere.ai.util.mergeCustomBody
 import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaGenerationOutput
 import me.rerere.mediagen.model.MediaGenerationStatus
@@ -28,7 +31,6 @@ import me.rerere.mediagen.model.MediaGenerationTask
 import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.MediaGenerationManager
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
-import me.rerere.mediagen.provider.capabilities
 import me.rerere.mediagen.provider.providers.MediaGenerationApiException
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.MEDIA_CREATION_NOTIFICATION_CHANNEL_ID
@@ -37,12 +39,14 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.MediaCreationFiles
 import me.rerere.rikkahub.data.remote.RemoteFileStore
 import me.rerere.rikkahub.data.model.MediaCreationAsset
+import me.rerere.rikkahub.data.model.MediaCreationModelSelection
 import me.rerere.rikkahub.data.model.MediaCreationOutput
 import me.rerere.rikkahub.data.model.MediaCreationParams
 import me.rerere.rikkahub.data.model.MediaCreationRecord
 import me.rerere.rikkahub.data.model.MediaCreationStatus
 import me.rerere.rikkahub.data.model.buildMediaGenerationRequest
 import me.rerere.rikkahub.data.model.deriveMediaCreationTitle
+import me.rerere.rikkahub.data.model.mediaModelCatalog
 import me.rerere.rikkahub.data.model.supportedBy
 import me.rerere.rikkahub.data.repository.MediaCreationRepository
 import me.rerere.rikkahub.utils.sendNotification
@@ -69,8 +73,7 @@ private const val TAG = "MediaCreationService"
 data class MediaCreationSubmission(
     val sessionId: Uuid,
     val nodeId: Uuid? = null,
-    val provider: MediaGenerationProviderSetting,
-    val model: MediaGenerationModel,
+    val selection: MediaCreationModelSelection,
     val prompt: String,
     val params: MediaCreationParams,
     val assets: List<MediaCreationAsset>,
@@ -89,27 +92,29 @@ class MediaCreationService(
     private val settingsStore: SettingsStore,
     private val repository: MediaCreationRepository,
     private val manager: MediaGenerationManager,
+    private val providerManager: ProviderManager,
     private val remoteFileStore: RemoteFileStore,
     private val okHttpClient: OkHttpClient,
 ) {
     private val jobs = ConcurrentHashMap<Uuid, Job>()
+    private val keyRoulette = KeyRoulette.lru(context)
 
     /**
      * 新建一条记录并开始生成。提交过程放在应用级作用域里，调用方中途被取消也不会留下半条记录。
      */
     suspend fun submit(submission: MediaCreationSubmission): MediaCreationRecord = inAppScope {
-        val capabilities = submission.provider.capabilities(submission.model.kind)
-            ?: error(context.getString(R.string.media_creation_error_kind_unsupported, submission.provider.name))
+        val selection = submission.selection
+        val capabilities = selection.capabilities
         val recordId = Uuid.random()
         val assets = submission.assets.supportedBy(capabilities)
         val record = MediaCreationRecord(
             id = recordId,
             sessionId = submission.sessionId,
             nodeId = submission.nodeId ?: Uuid.random(),
-            providerId = submission.provider.id,
-            providerName = submission.provider.name,
-            modelId = submission.model.modelId,
-            kind = submission.model.kind,
+            providerId = selection.providerId,
+            providerName = selection.providerName,
+            modelId = selection.model.modelId,
+            kind = selection.model.kind,
             prompt = submission.prompt.trim(),
             params = submission.params.supportedBy(capabilities),
             inputs = copyInputs(submission.sessionId, recordId, assets),
@@ -208,6 +213,7 @@ class MediaCreationService(
                     if (record.taskId != null) {
                         register(record.id, record.sessionId)?.start()
                     } else {
+                        withContext(Dispatchers.IO) { incomingDirectory(record).deleteRecursively() }
                         repository.updateRecord(record.id) {
                             it.copy(
                                 status = MediaCreationStatus.FAILED,
@@ -246,7 +252,7 @@ class MediaCreationService(
         } catch (e: Throwable) {
             // 被取消时记录的状态由取消方负责
             currentCoroutineContext().ensureActive()
-            Log.e(TAG, "Generation $recordId failed", e)
+            Log.e(TAG, "Generation $recordId failed (${e.javaClass.simpleName})")
             repository.updateRecord(recordId) {
                 it.copy(status = MediaCreationStatus.FAILED, error = e.toDisplayMessage())
             }
@@ -256,15 +262,30 @@ class MediaCreationService(
 
     private suspend fun generate(recordId: Uuid) {
         val record = repository.getRecord(recordId) ?: return
-        val setting = settingsStore.awaitLoaded()
-            .mediaGenerationProviders.find { it.id == record.providerId }
-            ?: error(context.getString(R.string.media_creation_error_provider_deleted, record.providerName))
-        val model = MediaGenerationModel(modelId = record.modelId, kind = record.kind)
+        val incoming = incomingDirectory(record)
+        try {
+            generate(record, incoming)
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { incoming.deleteRecursively() }
+        }
+    }
+
+    private fun incomingDirectory(record: MediaCreationRecord) =
+        File(repository.recordDir(record.sessionId, record.id), ".incoming")
+
+    private suspend fun generate(record: MediaCreationRecord, incoming: File) {
+        val selection = settingsStore.awaitLoaded().mediaModelCatalog().resolve(record)
+            ?: error(context.getString(R.string.media_model_unavailable))
+        val setting = when (selection) {
+            is MediaCreationModelSelection.Media -> selection.provider
+            is MediaCreationModelSelection.Unified -> selection.authorizedAdapter(keyRoulette)
+        }
+        val model = selection.model
 
         val task = if (record.taskId != null) {
-            awaitTask(setting, model, record.id, record.taskId, since = record.updateAt)
+            awaitTask(requireNotNull(setting), model, record.id, record.taskId, since = record.updateAt)
         } else {
-            val created = create(setting, model, record)
+            val created = create(selection, setting, record, incoming)
             if (created.isTerminal) {
                 created
             } else {
@@ -275,7 +296,7 @@ class MediaCreationService(
                     }
                 }
                 delay(POLL_INTERVAL)
-                awaitTask(setting, model, record.id, created.id, since = Instant.now())
+                awaitTask(requireNotNull(setting), model, record.id, created.id, since = Instant.now())
             }
         }
 
@@ -287,28 +308,40 @@ class MediaCreationService(
             return
         }
 
-        repository.updateRecord(record.id) { it.copy(status = MediaCreationStatus.DOWNLOADING) }
+        // Inline images have already been streamed into the record directory. Avoid publishing
+        // a misleading intermediate state immediately before their local rename.
+        if (task.outputs.any { it.url != null && it.file == null && it.data == null }) {
+            repository.updateRecord(record.id) { it.copy(status = MediaCreationStatus.DOWNLOADING) }
+        }
         val outputs = downloadOutputs(setting, record, task.outputs)
         repository.updateRecord(record.id) {
             if (outputs.isEmpty()) {
                 it.copy(
                     status = MediaCreationStatus.FAILED,
                     taskId = null,
-                    error = context.getString(R.string.media_creation_error_no_output),
+                    error = context.getString(
+                        if (record.kind == MediaKind.IMAGE && task.outputs.isNotEmpty()) {
+                            R.string.media_creation_error_invalid_image
+                        } else R.string.media_creation_error_no_output
+                    ),
                 )
             } else {
-                it.copy(status = MediaCreationStatus.SUCCEEDED, outputs = outputs, error = null)
+                val missing = task.outputs.size - outputs.size
+                val warning = if (record.kind == MediaKind.IMAGE && missing > 0) {
+                    context.getString(R.string.media_creation_images_partial, outputs.size, missing)
+                } else null
+                it.copy(status = MediaCreationStatus.SUCCEEDED, outputs = outputs, error = warning)
             }
         }
     }
 
     private suspend fun create(
-        setting: MediaGenerationProviderSetting,
-        model: MediaGenerationModel,
+        selection: MediaCreationModelSelection,
+        setting: MediaGenerationProviderSetting?,
         record: MediaCreationRecord,
+        incoming: File,
     ): MediaGenerationTask {
-        val capabilities = setting.capabilities(record.kind)
-            ?: error(context.getString(R.string.media_creation_error_kind_unsupported, setting.name))
+        val capabilities = selection.capabilities
         val inputUrls = if (capabilities.requiresRemoteInputs && record.inputs.isNotEmpty()) {
             check(remoteFileStore.isConfigured) { context.getString(R.string.media_creation_error_upload_required) }
             repository.updateRecord(record.id) { it.copy(status = MediaCreationStatus.PREPARING) }
@@ -318,10 +351,16 @@ class MediaCreationService(
         }
         repository.updateRecord(record.id) { it.copy(status = MediaCreationStatus.RUNNING) }
         val request = buildMediaGenerationRequest(record.prompt, record.params, record.inputs, inputUrls, capabilities)
-        return manager.create(setting, model, request).getOrElse {
-            currentCoroutineContext().ensureActive()
-            throw it
+            .copy(imageDirectory = incoming.takeIf { record.kind == MediaKind.IMAGE })
+        if (selection is MediaCreationModelSelection.Unified && setting == null) {
+            return providerManager.createUnifiedImage(
+                selection.provider, selection.original, selection.route, request,
+            )
         }
+        val configured = if (selection is MediaCreationModelSelection.Unified) {
+            request.copy(extraParameters = request.extraParameters.mergeCustomBody(selection.original.customBodies))
+        } else request
+        return manager.create(requireNotNull(setting), selection.model, configured).getOrThrow()
     }
 
     /**
@@ -380,7 +419,7 @@ class MediaCreationService(
     }
 
     private suspend fun downloadOutputs(
-        setting: MediaGenerationProviderSetting,
+        setting: MediaGenerationProviderSetting?,
         record: MediaCreationRecord,
         outputs: List<MediaGenerationOutput>,
     ): List<MediaCreationOutput> = withContext(Dispatchers.IO) {
@@ -388,59 +427,89 @@ class MediaCreationService(
         // 清掉上一次没下完的残留
         dir.listFiles { file -> file.name.startsWith(OUTPUT_PREFIX) }?.forEach { it.delete() }
 
-        outputs.mapIndexedNotNull { index, output ->
+        var firstFailure: Exception? = null
+        val saved = outputs.mapIndexedNotNull { index, output ->
             val isVideo = output.mimeType.startsWith("video/")
+            if (!isVideo) {
+                return@mapIndexedNotNull try {
+                    saveImageOutput(setting, record, output, dir, index)
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (firstFailure == null) firstFailure = e
+                    null
+                }
+            }
             val file = File(dir, "$OUTPUT_PREFIX$index.${output.fileExtension()}")
             val data = output.data
             val url = output.url
             when {
                 data != null -> file.writeBytes(data)
                 url != null -> {
-                    Log.i(TAG, "Downloading output $index (${output.mimeType}) from $url")
                     download(setting, url, file)
-                    Log.i(TAG, "Downloaded output $index: ${file.length()} bytes -> ${file.name}")
                 }
                 else -> return@mapIndexedNotNull null
             }
 
-            if (isVideo) {
-                val poster = File(dir, "$OUTPUT_PREFIX${index}_poster.jpg")
-                    .takeIf { MediaCreationFiles.extractFrame(file, it, last = false) }
-                // 尾帧只是「续写」时的捷径，下载不到就等用的时候再从视频里抽
-                val lastFrame = output.lastFrameUrl?.let { lastFrameUrl ->
-                    File(dir, "$OUTPUT_PREFIX${index}_last.${lastFrameUrl.urlExtension() ?: "jpg"}")
-                        .takeIf { runCatching { download(setting, lastFrameUrl, it, attempts = 1) }.isSuccess }
-                }
-                val info = MediaCreationFiles.videoInfo(file)
-                MediaCreationOutput(
-                    path = repository.relativePath(file),
-                    mimeType = output.mimeType,
-                    width = info?.width,
-                    height = info?.height,
-                    durationSeconds = output.durationSeconds ?: info?.durationSeconds,
-                    posterPath = poster?.let(repository::relativePath),
-                    lastFramePath = lastFrame?.let(repository::relativePath),
-                )
-            } else {
-                val info = MediaCreationFiles.imageInfo(file)
-                MediaCreationOutput(
-                    path = repository.relativePath(file),
-                    mimeType = output.mimeType,
-                    width = info?.width,
-                    height = info?.height,
-                )
+            val poster = File(dir, "$OUTPUT_PREFIX${index}_poster.jpg")
+                .takeIf { MediaCreationFiles.extractFrame(file, it, last = false) }
+            // 尾帧只是「续写」时的捷径，下载不到就等用的时候再从视频里抽
+            val lastFrame = output.lastFrameUrl?.let { lastFrameUrl ->
+                File(dir, "$OUTPUT_PREFIX${index}_last.${lastFrameUrl.urlExtension() ?: "jpg"}")
+                    .takeIf { runCatching { download(setting, lastFrameUrl, it, attempts = 1) }.isSuccess }
             }
+            val info = MediaCreationFiles.videoInfo(file)
+            MediaCreationOutput(
+                path = repository.relativePath(file),
+                mimeType = output.mimeType,
+                width = info?.width,
+                height = info?.height,
+                durationSeconds = output.durationSeconds ?: info?.durationSeconds,
+                posterPath = poster?.let(repository::relativePath),
+                lastFramePath = lastFrame?.let(repository::relativePath),
+            )
         }
+        // A failed download must not hide siblings already returned by a paid generation.
+        if (saved.isEmpty()) firstFailure?.let { throw it }
+        saved
+    }
+
+    private suspend fun saveImageOutput(
+        setting: MediaGenerationProviderSetting?,
+        record: MediaCreationRecord,
+        output: MediaGenerationOutput,
+        dir: File,
+        index: Int,
+    ): MediaCreationOutput? {
+        val incoming = incomingDirectory(record).apply { mkdirs() }
+        val source = output.file ?: File(incoming, "download-$index${MediaCreationFiles.PARTIAL_SUFFIX}")
+        output.data?.let { source.writeBytes(it) }
+        var info = source.takeIf { it.isFile }?.let(MediaCreationFiles::imageInfo)
+        val url = output.url
+        // Some gateways send a broken inline placeholder alongside the original URL.
+        if (info == null && url != null) {
+            download(setting, url, source)
+            info = MediaCreationFiles.imageInfo(source)
+        }
+        if (info == null) return null
+        val type = info.mimeType ?: output.mimeType
+        val file = File(dir, "$OUTPUT_PREFIX$index.${output.copy(mimeType = type).fileExtension()}")
+        check(source.renameTo(file)) { context.getString(R.string.media_creation_error_save_failed) }
+        return MediaCreationOutput(
+            path = repository.relativePath(file),
+            mimeType = type,
+            width = info.width.takeIf { it > 0 },
+            height = info.height.takeIf { it > 0 },
+        )
     }
 
     private suspend fun download(
-        setting: MediaGenerationProviderSetting,
+        setting: MediaGenerationProviderSetting?,
         url: String,
         target: File,
         attempts: Int = DOWNLOAD_ATTEMPTS,
     ) {
         // 个别厂商的结果地址没有签名，要带着密钥去取
-        val request = Request.Builder().url(url).headers(setting.downloadHeaders(url).toHeaders()).build()
+        val request = Request.Builder().url(url).headers(setting?.downloadHeaders(url).orEmpty().toHeaders()).build()
         var attempt = 0
         while (true) {
             attempt++
@@ -449,8 +518,8 @@ class MediaCreationService(
                 return
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (attempt >= attempts) throw e
-                Log.w(TAG, "Download failed ($attempt/$attempts)", e)
+                if (attempt >= attempts || !e.isRetryable()) throw e
+                Log.w(TAG, "Download failed ($attempt/$attempts, ${e.javaClass.simpleName})")
                 delay(POLL_INTERVAL)
             }
         }
@@ -470,9 +539,9 @@ class MediaCreationService(
                     }
                 }
                 call.await().use { response ->
-                    check(response.isSuccessful) {
-                        context.getString(R.string.media_creation_error_download_failed, response.code)
-                    }
+                    if (!response.isSuccessful) throw DownloadException(
+                        response.code, context.getString(R.string.media_creation_error_download_failed, response.code),
+                    )
                     response.body.byteStream().use { input ->
                         partial.outputStream().use { output ->
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -552,8 +621,16 @@ private fun MediaGenerationTask.failureMessage(context: Context): String {
 }
 
 // 4xx 是接口明确拒绝（密钥错误、任务不存在等），重试没有意义；限流和超时除外
-private fun Throwable.isRetryable(): Boolean =
-    this !is MediaGenerationApiException || statusCode !in 400..499 || statusCode == 408 || statusCode == 429
+private class DownloadException(val statusCode: Int, message: String) : java.io.IOException(message)
+
+private fun Throwable.isRetryable(): Boolean {
+    val code = when (this) {
+        is MediaGenerationApiException -> statusCode
+        is DownloadException -> statusCode
+        else -> return true
+    }
+    return code !in 400..499 || code == 408 || code == 429
+}
 
 private fun Throwable.toDisplayMessage(): String = when (this) {
     is MediaGenerationApiException -> listOfNotNull("HTTP $statusCode", code, message).joinToString(" · ")
@@ -565,6 +642,12 @@ private fun MediaGenerationOutput.fileExtension(): String = when (mimeType.lower
     "image/jpeg" -> "jpg"
     "image/webp" -> "webp"
     "image/gif" -> "gif"
+    "image/avif" -> "avif"
+    "image/heif", "image/heic" -> "heic"
+    "image/bmp", "image/x-ms-bmp" -> "bmp"
+    "image/tiff" -> "tiff"
+    "image/jxl" -> "jxl"
+    "image/x-icon", "image/vnd.microsoft.icon" -> "ico"
     "image/svg+xml" -> "svg"
     "video/mp4" -> "mp4"
     "video/webm" -> "webm"

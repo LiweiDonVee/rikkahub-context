@@ -6,6 +6,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
@@ -20,6 +24,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
@@ -52,9 +57,13 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.tavern.TavernPromptCompiler
+import me.rerere.rikkahub.data.tavern.TavernGenerationSettings
+import me.rerere.rikkahub.data.tavern.TavernWorldInfo
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
@@ -77,6 +86,7 @@ data class ChatTurnContext(
     val workspaceCwd: String?,
     val memories: List<MemoryFile>,
     val tools: List<Tool>,
+    val tavernChatMetadata: JsonObject? = null,
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -129,6 +139,7 @@ class ChatRequestFactory(
                 conversationId = conversation.id,
                 workspaceCwd = conversation.workspaceCwd,
             ),
+            tavernChatMetadata = conversation.tavernHeader?.get("chat_metadata") as? JsonObject,
         )
     }
 
@@ -150,7 +161,18 @@ class ChatRequestFactory(
         runId: Uuid = Uuid.random(),
         pauseAfterTools: (UIMessage) -> Boolean = { false },
         onInterruptedPreview: suspend (UIMessage) -> Unit = {},
+        tavernGenerationType: String = if (resumeLastMessage && messages.lastOrNull()?.role == MessageRole.ASSISTANT) "continue" else "normal",
     ): Pair<AgentRequest, AgentHooks> {
+        val tavernTurn = turn.assistant.tavernProfile?.let {
+            val previousState = messages.asReversed().firstNotNullOfOrNull { message ->
+                message.contextState.tavernWorldState?.takeIf { message.id != responseMessageId }
+            }
+            TavernTurn(
+                previousState?.let { state -> JsonInstant.decodeFromJsonElement(TavernWorldInfo.State.serializer(), state) },
+                tavernGenerationType,
+            )
+        }
+        val presetStream = turn.assistant.tavernProfile?.let(TavernPromptCompiler::generationSettings)?.stream
         val effectiveTurn = turn.copy(tools = turn.tools.filter { selection.includeSkills || it.name != "use_skill" }.map { tool ->
             if (approveNewTools) tool.copy(needsApproval = { true }) else tool
         })
@@ -162,7 +184,7 @@ class ChatRequestFactory(
             providerSetting = turn.providerSetting,
             messages = messages,
             tools = effectiveTurn.tools,
-            stream = turn.assistant.streamOutput,
+            stream = presetStream ?: turn.assistant.streamOutput,
             retry = turn.settings.retryPolicy(),
             resumeLastMessage = resumeLastMessage,
             responseMessageId = responseMessageId,
@@ -171,7 +193,7 @@ class ChatRequestFactory(
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                 Log.i(TAG, "prepareStep: ${turn.model.id}")
-                return buildStep(effectiveTurn, messages, processingStatus, selection, reviewGate, responseMessageId, runId, if (!resumeLastMessage) selection.includeReasoning else null)
+                return buildStep(effectiveTurn, messages, processingStatus, selection, reviewGate, responseMessageId, runId, if (!resumeLastMessage) selection.includeReasoning else null, tavernTurn)
             }
 
             override suspend fun previewStep(message: UIMessage, newPartsFrom: Int) =
@@ -187,7 +209,12 @@ class ChatRequestFactory(
                         .visualTransforms(outputTransformers, context, turn.model, turn.assistant, turn.settings)
                         .onGenerationFinish(outputTransformers, context, turn.model, turn.assistant, turn.settings)
                         .map { output ->
-                            output.copy(parts = output.parts.map { part ->
+                            val transformed = turn.assistant.tavernProfile?.let { profile ->
+                                TavernPromptCompiler.transformStoredMessage(profile, output)
+                            } ?: output
+                            val world = tavernTurn?.worldInfo?.state
+                            val worldState = world?.let { state -> JsonInstant.encodeToJsonElement(TavernWorldInfo.State.serializer(), state).jsonObject }
+                            transformed.copy(contextState = transformed.contextState.copy(tavernWorldState = worldState), parts = transformed.parts.map { part ->
                                 if (approveNewTools && part is UIMessagePart.Tool && !part.isExecuted) {
                                     part.copy(approvalState = ToolApprovalState.Pending)
                                 } else part
@@ -261,40 +288,40 @@ class ChatRequestFactory(
         responseMessageId: Uuid? = null,
         runId: Uuid = Uuid.random(),
         includeHistoryReasoning: Boolean? = null,
+        tavernTurn: TavernTurn? = null,
     ): StepRequest {
         val assistant = turn.assistant
         val limited = messages.limitContext(assistant.contextMessageLimit)
         val limitedIds = limited.mapTo(HashSet()) { it.id.toString() }
         val compiled = compileContext(limited, selection.copy(messageOrder = selection.messageOrder.filter { it in limitedIds }))
-        val requestMessages = buildList {
-            val system = buildString {
-                val effectiveSystemPrompt =
-                    if (assistant.allowConversationSystemPrompt && !turn.conversationSystemPrompt.isNullOrBlank()) {
-                        turn.conversationSystemPrompt
-                    } else {
-                        assistant.systemPrompt
-                    }
-                if (effectiveSystemPrompt.isNotBlank()) {
-                    append(effectiveSystemPrompt)
+        val system = buildString {
+            val effectiveSystemPrompt =
+                if (assistant.allowConversationSystemPrompt && !turn.conversationSystemPrompt.isNullOrBlank()) {
+                    turn.conversationSystemPrompt
+                } else {
+                    assistant.systemPrompt
                 }
-
-                // 记忆
-                if (assistant.enableMemory) {
-                    appendLine()
-                    append(buildMemoryPrompt(turn.memories))
-                }
-                // 工具prompt
-                turn.tools.forEach { tool ->
-                    appendLine()
-                    append(tool.systemPrompt(turn.model, compiled.messages))
-                }
+            if (effectiveSystemPrompt.isNotBlank()) {
+                append(effectiveSystemPrompt)
             }
-            if (system.isNotBlank()) {
+
+            if (assistant.enableMemory) {
+                appendLine()
+                append(buildMemoryPrompt(turn.memories))
+            }
+            turn.tools.forEach { tool ->
+                appendLine()
+                append(tool.systemPrompt(turn.model, compiled.messages))
+            }
+        }
+        val tavernProfile = assistant.tavernProfile
+        val nativeMessages = buildList {
+            if (tavernProfile == null && system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
             }
             addAll(compiled.messages.withContinuationHint())
         }.transforms(
-            transformers = inputTransformers,
+            transformers = if (tavernProfile == null) inputTransformers else inputTransformers.filterNot { it === PlaceholderTransformer },
             context = context,
             model = turn.model,
             assistant = assistant,
@@ -308,20 +335,43 @@ class ChatRequestFactory(
                     gate = reviewGate, reviewPurpose = "ocr",
                 ) }
             },
-        ).expandNotices()
+        )
+        val tavern = tavernProfile?.let { profile ->
+            TavernPromptCompiler.compile(
+                profile = profile,
+                messages = nativeMessages,
+                systemPrompt = system.trim(),
+                tokenBudget = turn.model.contextLength,
+                sessionId = turn.conversationId.toString(),
+                modelName = turn.model.modelId,
+                supportsCompletionNames = turn.providerSetting is ProviderSetting.OpenAI && !turn.providerSetting.useResponseApi,
+                generationType = tavernTurn?.generationType ?: "normal",
+                worldState = tavernTurn?.previous ?: TavernWorldInfo.State(),
+                frozenWorldInfo = tavernTurn?.worldInfo,
+                worldMessageCount = messages.count { !it.isSynthetic },
+                outputReserve = assistant.maxTokens,
+                chatMetadata = turn.tavernChatMetadata,
+                toolTurnHistory = messages.filterNot { it.contextState.excluded },
+            )
+        }
+        if (tavern != null && tavernTurn != null) tavernTurn.worldInfo = tavern.worldResult
+        val requestMessages = (tavern?.messages ?: nativeMessages).expandNotices()
+        val tavernSettings = tavern?.settings
         val params = TextGenerationParams(
             model = turn.model,
-            temperature = assistant.temperature,
-            topP = assistant.topP,
-            maxTokens = assistant.maxTokens,
+            temperature = tavernSettings?.temperature ?: assistant.temperature,
+            topP = tavernSettings?.topP ?: assistant.topP,
+            maxTokens = tavernSettings?.maxTokens ?: assistant.maxTokens,
             tools = turn.tools,
             reasoningLevel = assistant.reasoningLevel,
             includeHistoryReasoning = includeHistoryReasoning,
+            orderedSystemMessages = tavern != null,
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
                 addAll(turn.model.customHeaders)
             },
             customBody = buildList {
+                if (tavernSettings != null) addAll(tavernSettings.requestOptions(turn.providerSetting))
                 addAll(assistant.customBodies)
                 addAll(turn.model.customBodies)
             },
@@ -336,13 +386,55 @@ class ChatRequestFactory(
                     selection = selection,
                     exclusions = compiled.exclusions + messages.filter { it !in limited }.map {
                         ContextExclusion(it.id.toString(), reason = "Outside configured context limit / checkpoint")
+                    } + tavern?.evidence?.historicalToolExclusions.orEmpty() + tavern?.evidence?.excludedMessageIds.orEmpty().map {
+                        ContextExclusion(it.toString(), reason = "Outside Tavern preset token budget")
                     },
                     gate = reviewGate,
+                    worldInfo = tavern?.worldResult?.let(::worldInfoLabels).orEmpty(),
                 )
             },
         )
         return StepRequest(requestMessages, params)
     }
+}
+
+private class TavernTurn(
+    val previous: TavernWorldInfo.State?,
+    val generationType: String,
+    var worldInfo: TavernWorldInfo.Result? = null,
+)
+
+private fun TavernGenerationSettings.requestOptions(provider: ProviderSetting): List<CustomBody> = buildList {
+    val stop = stopSequences.takeIf { it.isNotEmpty() }?.map(::JsonPrimitive)?.let(::JsonArray)
+    when (provider) {
+        is ProviderSetting.OpenAI if !provider.useResponseApi -> {
+            frequencyPenalty?.let { add(CustomBody("frequency_penalty", JsonPrimitive(it))) }
+            presencePenalty?.let { add(CustomBody("presence_penalty", JsonPrimitive(it))) }
+            seed?.let { add(CustomBody("seed", JsonPrimitive(it))) }
+            stop?.let { add(CustomBody("stop", it)) }
+        }
+        is ProviderSetting.Claude -> {
+            topK?.let { add(CustomBody("top_k", JsonPrimitive(it))) }
+            stop?.let { add(CustomBody("stop_sequences", it)) }
+        }
+        else -> Unit
+    }
+}
+
+private fun worldInfoLabels(world: TavernWorldInfo.Result): List<String> = world.events.map { event ->
+    val placement = world.placements.firstOrNull { it.bookName == event.bookName && it.entryId == event.entryId }
+    val position = when (event.position) {
+        TavernWorldInfo.Position.BEFORE_CHARACTER -> "角色设定之前"
+        TavernWorldInfo.Position.AFTER_CHARACTER -> "角色设定之后"
+        TavernWorldInfo.Position.AUTHOR_NOTE_TOP -> "作者注释之前"
+        TavernWorldInfo.Position.AUTHOR_NOTE_BOTTOM -> "作者注释之后"
+        TavernWorldInfo.Position.AT_DEPTH -> "深度 ${placement?.depth ?: 0}"
+        TavernWorldInfo.Position.EXAMPLES_TOP -> "示例对话之前"
+        TavernWorldInfo.Position.EXAMPLES_BOTTOM -> "示例对话之后"
+        TavernWorldInfo.Position.OUTLET -> "插槽 ${placement?.outletName.orEmpty()}"
+        null -> "跟随预设"
+    }
+    "${event.bookName} · ${event.displayName.ifBlank { event.entryId }} · $position"
 }
 
 private const val CONTINUATION_HINT =

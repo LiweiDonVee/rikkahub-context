@@ -49,6 +49,7 @@ import me.rerere.hugeicons.stroke.McpServer
 import me.rerere.hugeicons.stroke.Message02
 import me.rerere.hugeicons.stroke.Puzzle
 import me.rerere.hugeicons.stroke.Settings03
+import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.Wrench01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
@@ -137,6 +138,12 @@ fun AssistantDetailPage(id: String) {
                         leadingContent = { CardGroupIcon(HugeIcons.Message02, containerColor = containerColor, contentColor = contentColor) },
                         supportingContent = { Text(stringResource(R.string.assistant_detail_prompt_desc)) },
                         headlineContent = { Text(stringResource(R.string.assistant_page_tab_prompt)) },
+                    )
+                    item(
+                        onClick = { navController.navigate(Screen.AssistantRoleplay(id)) },
+                        leadingContent = { CardGroupIcon(HugeIcons.Sparkles) },
+                        supportingContent = { Text(stringResource(R.string.assistant_roleplay_entry_description)) },
+                        headlineContent = { Text(stringResource(R.string.assistant_roleplay_title)) },
                     )
                 }
             }

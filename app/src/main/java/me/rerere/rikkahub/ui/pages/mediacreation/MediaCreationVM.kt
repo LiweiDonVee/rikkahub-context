@@ -25,8 +25,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -35,12 +38,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderManager
 import me.rerere.mediagen.model.ImageRole
 import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.MediaGenerationCapabilities
-import me.rerere.mediagen.provider.MediaGenerationProviderSetting
-import me.rerere.mediagen.provider.capabilities
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -49,14 +52,20 @@ import me.rerere.rikkahub.data.remote.RemoteFileStore
 import me.rerere.rikkahub.data.model.MediaCreationAsset
 import me.rerere.rikkahub.data.model.MediaCreationAssetType
 import me.rerere.rikkahub.data.model.MediaCreationDraft
+import me.rerere.rikkahub.data.model.MediaCreationModelSelection
 import me.rerere.rikkahub.data.model.MediaCreationNode
 import me.rerere.rikkahub.data.model.MediaCreationOutput
 import me.rerere.rikkahub.data.model.MediaCreationParams
 import me.rerere.rikkahub.data.model.MediaCreationRecord
 import me.rerere.rikkahub.data.model.MediaCreationSession
 import me.rerere.rikkahub.data.model.MediaCreationStatus
+import me.rerere.rikkahub.data.model.MediaModelCatalog
+import me.rerere.rikkahub.data.model.MediaModelGroup
 import me.rerere.rikkahub.data.model.canSubmit
+import me.rerere.rikkahub.data.model.discoverMediaModels
+import me.rerere.rikkahub.data.model.mediaModelCatalog
 import me.rerere.rikkahub.data.model.supportedBy
+import me.rerere.rikkahub.data.model.withMediaModel
 import me.rerere.rikkahub.data.model.withRequired
 import me.rerere.rikkahub.data.repository.MediaCreationRepository
 import me.rerere.rikkahub.service.MediaCreationService
@@ -67,13 +76,6 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
 
 private const val TAG = "MediaCreationVM"
-
-/** 草稿选中的模型，以及它所属的提供商和适配器能力。 */
-data class MediaCreationModelSelection(
-    val provider: MediaGenerationProviderSetting,
-    val model: MediaGenerationModel,
-    val capabilities: MediaGenerationCapabilities,
-)
 
 /** 可以再次放进输入区的一项历史产出。 */
 data class MediaCreationRecentOutput(
@@ -103,6 +105,7 @@ class MediaCreationVM(
     id: String,
     private val context: Application,
     private val settingsStore: SettingsStore,
+    private val providerManager: ProviderManager,
     private val repository: MediaCreationRepository,
     private val service: MediaCreationService,
     private val remoteFileStore: RemoteFileStore,
@@ -119,7 +122,12 @@ class MediaCreationVM(
     /** 提示词输入框。草稿里的 prompt 跟随它更新，需要准确值的地方先调用 [syncPrompt]。 */
     val promptState = TextFieldState()
 
-    val settings = settingsStore.settingsFlow
+    val catalog = settingsStore.settingsFlow.filterNot { it.init }
+        .map { it.mediaGenerationProviders to it.providers }
+        .distinctUntilChanged()
+        .map { (media, providers) -> MediaModelCatalog(media, providers) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val draft: StateFlow<MediaCreationDraft> = draftState
         .map { it ?: MediaCreationDraft() }
@@ -131,8 +139,8 @@ class MediaCreationVM(
     val nodes: Flow<PagingData<MediaCreationNode>> = repository.observeNodes(sessionId).cachedIn(viewModelScope)
 
     val selection: StateFlow<MediaCreationModelSelection?> =
-        combine(settingsStore.settingsFlow, draft) { settings, draft ->
-            settings.mediaGenerationProviders.findSelection(draft.modelId)
+        combine(catalog, draft) { models, draft ->
+            models?.find(draft.modelId)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val uploadConfigured: StateFlow<Boolean> = settingsStore.settingsFlow
@@ -196,7 +204,7 @@ class MediaCreationVM(
 
     private suspend fun load() {
         val session = repository.getSession(sessionId) ?: return
-        val providers = settingsStore.awaitLoaded().mediaGenerationProviders
+        val models = catalog.filterNotNull().first()
         val assets = withContext(Dispatchers.IO) {
             val assets = session.draft.assets.filter { repository.resolve(it.path).isFile }
             // 草稿目录里不再被引用的文件是之前移除的素材
@@ -204,10 +212,8 @@ class MediaCreationVM(
             repository.draftDir(session.id).listFiles()?.filterNot { it in referenced }?.forEach { it.delete() }
             assets
         }
-        val modelId = session.draft.modelId?.takeIf { providers.findSelection(it) != null }
-            ?: providers.firstNotNullOfOrNull { provider ->
-                provider.models.firstOrNull { provider.capabilities(it.kind) != null }
-            }?.id
+        // 已选来源被禁用或移除时，让用户重新选，避免草稿悄悄发给别家。
+        val modelId = session.draft.modelId ?: models.selections.firstOrNull()?.model?.id
         val editingNodeId = session.draft.editingNodeId?.takeIf { repository.hasNode(it) }
         savedDraft = session.draft
         draftState.value = session.draft.copy(modelId = modelId, assets = assets, editingNodeId = editingNodeId)
@@ -238,14 +244,40 @@ class MediaCreationVM(
     /**
      * 切换模型。换了厂商或类型时参数的取值不再通用，恢复成默认；素材调整成新模型能接受的形态。
      */
-    fun selectModel(provider: MediaGenerationProviderSetting, model: MediaGenerationModel) = updateDraft { draft ->
-        val capabilities = provider.capabilities(model.kind) ?: return@updateDraft draft
+    fun selectModel(model: MediaGenerationModel) {
+        catalog.value?.find(model.id)?.let(::select)
+    }
+
+    suspend fun discover(group: MediaModelGroup): List<Model> =
+        settingsStore.awaitLoaded().discoverMediaModels(group, providerManager)
+
+    fun selectRemote(group: MediaModelGroup, model: Model) {
+        viewModelScope.launch {
+            try {
+                settingsStore.update { it.withMediaModel(group, model) }
+                val target = withContext(Dispatchers.Default) {
+                    val latest = settingsStore.settingsFlow.value.mediaModelCatalog()
+                    latest.groups.firstOrNull { it.id == group.id && it.unified == group.unified }
+                        ?.models?.firstOrNull { it.kind == MediaKind.IMAGE && it.modelId == model.modelId }
+                        ?.let { latest.find(it.id) }
+                }
+                if (target != null) select(target)
+                else _events.send(MediaCreationEvent.Error(context.getString(R.string.media_model_unavailable)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _events.send(MediaCreationEvent.Error(context.getString(R.string.media_model_save_failed)))
+            }
+        }
+    }
+
+    private fun select(target: MediaCreationModelSelection) = updateDraft { draft ->
+        val capabilities = target.capabilities
         val previous = currentSelection(draft)
-        val sameShape = previous != null &&
-            previous.provider::class == provider::class &&
-            previous.model.kind == model.kind
+        val sameShape = previous?.model?.kind == target.model.kind &&
+            previous.capabilities == target.capabilities && previous.presets() == target.presets()
         draft.copy(
-            modelId = model.id,
+            modelId = target.model.id,
             params = if (sameShape) draft.params else MediaCreationParams(),
             assets = draft.assets.supportedBy(capabilities),
         )
@@ -396,26 +428,21 @@ class MediaCreationVM(
     }
 
     private fun currentSelection(draft: MediaCreationDraft? = draftState.value): MediaCreationModelSelection? =
-        settingsStore.settingsFlow.value.mediaGenerationProviders.findSelection(draft?.modelId)
+        catalog.value?.find(draft?.modelId)
 
     // 当前模型不满足要求时换一个满足的；这里的要求（首尾帧、视频素材）都只有视频模型能满足
     private suspend fun ensureModel(requirement: (MediaGenerationCapabilities) -> Boolean): Boolean {
         if (currentSelection()?.capabilities?.let(requirement) == true) return true
-        val candidates = settingsStore.settingsFlow.value.mediaGenerationProviders.flatMap { provider ->
-            provider.models.mapNotNull { model ->
-                provider.capabilities(model.kind)?.takeIf(requirement)
-                    ?.let { MediaCreationModelSelection(provider, model, it) }
-            }
-        }
+        val candidates = catalog.value?.selections.orEmpty().filter { requirement(it.capabilities) }
         if (candidates.isEmpty()) {
             _events.send(MediaCreationEvent.Error(context.getString(R.string.media_creation_page_no_video_model)))
             return false
         }
         // 优先用上一次生成视频时的模型
         val recent = repository.getLatestRecordOfKind(MediaKind.VIDEO)
-        val target = candidates.find { it.provider.id == recent?.providerId && it.model.modelId == recent.modelId }
+        val target = candidates.find { it.providerId == recent?.providerId && it.model.modelId == recent.modelId }
             ?: candidates.first()
-        selectModel(target.provider, target.model)
+        select(target)
         return true
     }
 
@@ -438,13 +465,11 @@ class MediaCreationVM(
             MediaCreationSubmission(
                 sessionId = sessionId,
                 nodeId = submitted.editingNodeId,
-                provider = selection.provider,
-                model = selection.model,
+                selection = selection,
                 prompt = submitted.prompt,
                 params = submitted.params,
                 assets = submitted.assets,
             ),
-            selection.capabilities,
         ) {
             val untouched = promptState.text.toString() == submitted.prompt &&
                 draftState.value?.assets == submitted.assets
@@ -461,13 +486,10 @@ class MediaCreationVM(
 
     /** 用同样的输入和参数再生成一次，作为同一项的新版本。 */
     fun rerun(record: MediaCreationRecord) {
-        val provider = settingsStore.settingsFlow.value.mediaGenerationProviders.find { it.id == record.providerId }
-        val capabilities = provider?.capabilities(record.kind)
-        if (provider == null || capabilities == null) {
+        val target = catalog.value?.resolve(record)
+        if (target == null) {
             _events.trySend(
-                MediaCreationEvent.Error(
-                    context.getString(R.string.media_creation_error_provider_deleted, record.providerName)
-                )
+                MediaCreationEvent.Error(context.getString(R.string.media_model_unavailable))
             )
             return
         }
@@ -475,27 +497,25 @@ class MediaCreationVM(
             MediaCreationSubmission(
                 sessionId = record.sessionId,
                 nodeId = record.nodeId,
-                provider = provider,
-                model = MediaGenerationModel(modelId = record.modelId, kind = record.kind),
+                selection = target,
                 prompt = record.prompt,
                 params = record.params,
                 assets = record.inputs,
             ),
-            capabilities,
         )
     }
 
     private fun submit(
         submission: MediaCreationSubmission,
-        capabilities: MediaGenerationCapabilities,
         onSubmitted: () -> Unit = {},
     ): Job? {
+        val capabilities = submission.selection.capabilities
         if (capabilities.requiresRemoteInputs && submission.assets.isNotEmpty() && !remoteFileStore.isConfigured) {
             _events.trySend(MediaCreationEvent.UploadNotConfigured)
             return null
         }
         // 接口必填的参数没有设置时用默认值，记录里保存的就是实际下发的值
-        val defaults = submission.provider.presets(submission.model.kind).defaults
+        val defaults = submission.selection.presets().defaults
         val completed = submission.copy(params = submission.params.withRequired(capabilities, defaults))
         return viewModelScope.launch {
             try {
@@ -516,9 +536,7 @@ class MediaCreationVM(
     /** 把一条记录的提示词、素材和参数填回输入区，之后生成的结果成为它所在那一项的新版本。 */
     fun editFrom(record: MediaCreationRecord) {
         updateDraft { draft ->
-            val providers = settingsStore.settingsFlow.value.mediaGenerationProviders
-            val model = providers.find { it.id == record.providerId }
-                ?.models?.find { it.modelId == record.modelId && it.kind == record.kind }
+            val model = catalog.value?.find(record)?.model
             // 模型还在就切回去；已经被删掉的话保留当前模型和参数，只带回提示词和素材
             draft.copy(
                 modelId = model?.id ?: draft.modelId,
@@ -619,14 +637,4 @@ class MediaCreationVM(
         private const val RECENT_RECORD_LIMIT = 60
         private val DRAFT_SAVE_DELAY = 500.milliseconds
     }
-}
-
-private fun List<MediaGenerationProviderSetting>.findSelection(modelId: Uuid?): MediaCreationModelSelection? {
-    if (modelId == null) return null
-    forEach { provider ->
-        val model = provider.models.find { it.id == modelId } ?: return@forEach
-        val capabilities = provider.capabilities(model.kind) ?: return@forEach
-        return MediaCreationModelSelection(provider, model, capabilities)
-    }
-    return null
 }

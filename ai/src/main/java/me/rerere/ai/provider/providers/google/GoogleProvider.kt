@@ -34,7 +34,6 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
-import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.ProviderSetting
@@ -47,6 +46,7 @@ import me.rerere.ai.provider.providers.google.vertex.ServiceAccountTokenProvider
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.registry.ModelRegistry
+import me.rerere.ai.registry.parseGoogleModel
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
@@ -102,7 +102,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     private fun buildUrl(providerSetting: ProviderSetting.Google, path: String): HttpUrl {
         return if (!providerSetting.vertexAI) {
-            "${providerSetting.baseUrl}/$path".toHttpUrl()
+            "${providerSetting.baseUrl.trimEnd('/')}/$path".toHttpUrl()
         } else if (providerSetting.useServiceAccount) {
             "https://aiplatform.googleapis.com/v1/projects/${providerSetting.projectId}/locations/${providerSetting.location}/$path".toHttpUrl()
         } else {
@@ -147,47 +147,29 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     .get()
                     .build()
             )
-            val response = client.newCall(request).await()
-            if (response.isSuccessful) {
-                val body = response.body?.string() ?: error("empty body")
-                Log.d(TAG, "listModels: $body")
-                val bodyObject = json.parseToJsonElement(body).jsonObject
-                val models = bodyObject["models"]?.jsonArray ?: return@withContext emptyList()
-
-                models.mapNotNull {
-                    val modelObject = it.jsonObject
-
-                    // 忽略非chat/embedding模型
-                    val supportedGenerationMethods =
-                        modelObject["supportedGenerationMethods"]!!.jsonArray
-                            .map { method -> method.jsonPrimitive.content }
-                    if ("generateContent" !in supportedGenerationMethods && "embedContent" !in supportedGenerationMethods) {
-                        return@mapNotNull null
-                    }
-
-                    val modelId = modelObject["name"]!!.jsonPrimitive.content.substringAfter("/")
-                    Model(
-                        modelId = modelId,
-                        // 部分兼容接口不返回 displayName，回退到 modelId
-                        displayName = modelObject["displayName"]?.jsonPrimitiveOrNull?.contentOrNull
-                            ?.takeIf { it.isNotBlank() } ?: modelId,
-                        type = if ("generateContent" in supportedGenerationMethods) ModelType.CHAT else ModelType.EMBEDDING,
-                    )
+            val models = mutableListOf<Model>()
+            val tokens = mutableSetOf<String>()
+            var page = request
+            while (true) {
+                val body = client.newCall(page).await().use { response ->
+                    check(response.isSuccessful) { "Failed to get models (HTTP ${response.code})" }
+                    json.parseToJsonElement(response.body.string()).jsonObject
                 }
-            } else {
-                emptyList()
+                body["models"]?.jsonArray?.mapNotNullTo(models, ::parseGoogleModel)
+                val token = body["nextPageToken"]?.jsonPrimitiveOrNull?.contentOrNull
+                    ?.takeIf { it.isNotBlank() && tokens.add(it) } ?: break
+                // Page tokens belong to the original account. Keep its headers and key for the whole list.
+                val next = request.url.newBuilder().addQueryParameter("pageToken", token).build()
+                page = request.newBuilder().url(next).build()
             }
+            models.distinctBy { it.modelId }
         }
 
-    override suspend fun generateText(
+    internal suspend fun buildNonStreamingRequest(
         providerSetting: ProviderSetting.Google,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): TextGenerationResult = withContext(Dispatchers.IO) {
-        if (providerSetting.usesInteractionsApi()) {
-            return@withContext interactionsAPI.generateText(providerSetting, messages, params)
-        }
-
+    ): Request {
         val requestBody = buildCompletionRequestBody(messages, params)
 
         val url = buildUrl(
@@ -200,7 +182,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         )
 
         val serializedBody = params.prepareRequest("google_generate_content", url.toString(), requestBody)
-        val request = transformRequest(
+        return transformRequest(
             providerSetting = providerSetting,
             request = Request.Builder()
                 .url(url)
@@ -213,7 +195,18 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .configureReferHeaders(providerSetting.baseUrl)
                 .build()
         )
+    }
 
+    override suspend fun generateText(
+        providerSetting: ProviderSetting.Google,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+    ): TextGenerationResult = withContext(Dispatchers.IO) {
+        if (providerSetting.usesInteractionsApi()) {
+            return@withContext interactionsAPI.generateText(providerSetting, messages, params)
+        }
+
+        val request = buildNonStreamingRequest(providerSetting, messages, params)
         val response = client.newCall(request).await()
         if (!response.isSuccessful) {
             throw Exception("Failed to get response: ${response.code} ${response.body?.string()}")

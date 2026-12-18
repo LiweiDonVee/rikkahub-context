@@ -103,6 +103,7 @@ internal fun Conversation.prepareContextCopy(selectedIds: Set<Uuid>, mode: Strin
         message.copy(
             parts = copiedParts,
             contextState = ContextMessageState(
+                excluded = message.tavernSource != null && message.contextState.excluded,
                 manualToolExecution = copiedParts.any { it is UIMessagePart.Tool },
                 sources = sources.map {
                     ContextSource(
@@ -121,7 +122,10 @@ internal fun Conversation.prepareContextCopy(selectedIds: Set<Uuid>, mode: Strin
     }
     val messages = if (mode == "merged" && copies.isNotEmpty()) {
         listOf(UIMessage.user(copies.joinToString("\n\n") { "[${it.role}]\n${it.toText()}" }).copy(
-            contextState = ContextMessageState(sources = copies.flatMap { it.contextState.sources }),
+            contextState = ContextMessageState(
+                excluded = copies.any { it.contextState.excluded },
+                sources = copies.flatMap { it.contextState.sources },
+            ),
         ))
     } else {
         copies
@@ -132,6 +136,7 @@ internal fun Conversation.prepareContextCopy(selectedIds: Set<Uuid>, mode: Strin
 internal fun UIMessage.copyForContextTransfer(copyFile: (String) -> String): UIMessage =
     copy(
         id = Uuid.random(),
+        contextState = contextState.copy(tavernWorldState = null),
         parts = parts.map { part ->
             val cloned = part.mapLocalFileUrls(copyFile)
             if (cloned is UIMessagePart.Tool) {

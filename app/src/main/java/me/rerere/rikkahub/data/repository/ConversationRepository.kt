@@ -37,6 +37,8 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.insertContextNodes
+import me.rerere.rikkahub.data.tavern.TavernChatArchive
+import me.rerere.rikkahub.data.tavern.TavernProjectRequests
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.decodeSqliteJson
 import me.rerere.rikkahub.utils.decodeSqliteJsonOrNull
@@ -343,6 +345,44 @@ class ConversationRepository(
             conversationDAO.insert(conversationToConversationEntity(conversation))
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
             messageFtsManager.appendNodes(conversation.id.toString(), conversation.messageNodes)
+        }
+    }
+
+    internal suspend fun readTavernArchive(conversationId: Uuid): TavernChatArchive = database.withTransaction {
+        loadTavernArchive(conversationId)
+    }
+
+    internal suspend fun readTavernProjectArchive(conversationId: Uuid): Pair<TavernChatArchive, TavernProjectRequests> =
+        database.withTransaction {
+            val archive = loadTavernArchive(conversationId)
+            archive to TavernProjectRequests.capture(database.contextRequestDao(), archive)
+        }
+
+    private suspend fun loadTavernArchive(conversationId: Uuid): TavernChatArchive {
+        val id = conversationId.toString()
+        val entity = checkNotNull(conversationDAO.getConversationById(id)) { "Chat is not saved." }
+        val tree = ConversationTree(branchDAO.links(id), branchDAO.branches(id))
+        val nodes = if (tree.branches.isEmpty()) {
+            loadMessageNodes(id)
+        } else {
+            messageNodeDAO.getIds(id).chunked(64)
+                .flatMap { ids -> messageNodeDAO.getByIds(ids) }
+                .sortedBy { it.nodeIndex }
+                .map { it.toModel(emptySet()) }
+        }
+        return TavernChatArchive.of(conversationEntityToConversation(entity, nodes), tree)
+    }
+
+    internal suspend fun insertTavernArchive(
+        conversation: Conversation,
+        tree: ConversationTree,
+        requests: TavernProjectRequests.Restore? = null,
+    ) {
+        database.withTransaction {
+            insertConversation(conversation)
+            branchDAO.insertLinks(tree.links)
+            branchDAO.insertBranches(tree.branches)
+            requests?.insert(database.contextRequestDao(), conversation.id)
         }
     }
 
@@ -725,6 +765,7 @@ class ConversationRepository(
             workspaceCwd = conversation.workspaceCwd.orEmpty().replaceLoneSurrogates(),
             folderId = conversation.folderId?.toString() ?: "",
             config = conversation.config?.let { encodeSqliteJson(it) }.orEmpty(),
+            tavernHeader = conversation.tavernHeader?.let { encodeSqliteJson(it) },
         )
     }
 
@@ -747,6 +788,7 @@ class ConversationRepository(
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
             config = conversationEntity.config.ifEmpty { null }?.let { decodeSqliteJson<ConversationConfig>(it) },
+            tavernHeader = conversationEntity.tavernHeader?.let { decodeSqliteJson(it) },
         )
     }
 

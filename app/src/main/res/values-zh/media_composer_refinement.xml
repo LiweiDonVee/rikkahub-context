@@ -1,0 +1,9 @@
+<resources>
+    <string name="media_composer_start_title">创作图片或视频</string>
+    <string name="media_composer_start_hint">在下方选择模型，也可以先写下想法。</string>
+    <string name="media_composer_image_title">想画什么？</string>
+    <string name="media_composer_image_hint">试着描述画面主体、光线和风格。</string>
+    <string name="media_composer_video_title">画面怎么动起来？</string>
+    <string name="media_composer_video_hint">描述主体的动作和镜头如何移动。</string>
+    <string name="media_composer_video_placeholder">描述画面、动作和运镜</string>
+</resources>

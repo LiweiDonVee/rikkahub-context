@@ -237,7 +237,8 @@ class ResponseAPI(
             }
 
             // system instructions
-            val systemPrompt = messages.firstOrNull { it.role == MessageRole.SYSTEM }
+            val systemPrompt = messages.takeUnless { params.orderedSystemMessages }
+                ?.firstOrNull { it.role == MessageRole.SYSTEM }
                 ?.parts?.filterIsInstance<UIMessagePart.Text>()?.joinToString("\n") { it.text }
             val systemRole = capabilities.systemMessageRole
             if (systemPrompt != null && systemRole == null) put("instructions", systemPrompt)
@@ -250,7 +251,8 @@ class ResponseAPI(
                         put("content", systemPrompt)
                     })
                 }
-                buildMessages(messages).forEach { add(it) }
+                val orderedSystemRole = if (params.orderedSystemMessages) systemRole ?: "system" else null
+                buildMessages(messages, orderedSystemRole).forEach { add(it) }
             }
 
             // reasoning
@@ -322,10 +324,10 @@ class ResponseAPI(
         }.mergeCustomBody(params.customBody)
     }
 
-    internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
+    internal fun buildMessages(messages: List<UIMessage>, orderedSystemRole: String? = null) = buildJsonArray {
         messages
             .filter { message ->
-                message.role != MessageRole.SYSTEM && (
+                (message.role != MessageRole.SYSTEM || orderedSystemRole != null) && (
                     message.isValidToUpload() || message.parts.any { part ->
                         part is UIMessagePart.Reasoning &&
                             part.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent != null
@@ -333,10 +335,18 @@ class ResponseAPI(
                     )
             }
             .forEach { message ->
-                if (message.role == MessageRole.ASSISTANT) {
-                    addAssistantItems(message)
-                } else {
-                    addUserItems(message)
+                when (message.role) {
+                    MessageRole.ASSISTANT -> addAssistantItems(message)
+                    MessageRole.SYSTEM -> {
+                        val text = message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+                        if (text.isNotBlank()) {
+                            add(buildJsonObject {
+                                put("role", orderedSystemRole)
+                                put("content", text)
+                            })
+                        }
+                    }
+                    else -> addUserItems(message)
                 }
             }
     }

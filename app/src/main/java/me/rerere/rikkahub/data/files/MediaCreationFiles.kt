@@ -19,6 +19,7 @@ object MediaCreationFiles {
         val width: Int,
         val height: Int,
         val durationSeconds: Double? = null,
+        val mimeType: String? = null,
     )
 
     /**
@@ -66,8 +67,30 @@ object MediaCreationFiles {
     fun imageInfo(file: File): MediaInfo? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        return MediaInfo(width = bounds.outWidth, height = bounds.outHeight)
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            return MediaInfo(width = bounds.outWidth, height = bounds.outHeight, mimeType = bounds.outMimeType)
+        }
+        // A device may lack a decoder or decline to create a bitmap. Keep recognizable originals
+        // available for export even then. Never treat an HTML/JSON error page as an image.
+        val header = file.inputStream().use { stream ->
+            val buffer = ByteArray(512)
+            val n = stream.read(buffer)
+            if (n < 4) return null
+            String(buffer, 0, n, Charsets.ISO_8859_1)
+        }
+        val mime = when {
+            header.startsWith("\u0089PNG\r\n\u001a\n") -> "image/png"
+            header.startsWith("\u00ff\u00d8\u00ff") -> "image/jpeg"
+            header.startsWith("GIF87a") || header.startsWith("GIF89a") -> "image/gif"
+            header.startsWith("RIFF") && header.startsWith("WEBP", 8) -> "image/webp"
+            header.startsWith("ftypavif", 4) || header.startsWith("ftypavis", 4) -> "image/avif"
+            header.startsWith("ftyphei", 4) || header.startsWith("ftypmif1", 4) -> "image/heif"
+            header.startsWith("II*\u0000") || header.startsWith("MM\u0000*") -> "image/tiff"
+            header.startsWith("\u00ff\u000a") || header.startsWith("JXL ", 4) -> "image/jxl"
+            Regex("""(?is)^\s*(?:<\?xml.*?\?>\s*)?<svg\b""").containsMatchIn(header) -> "image/svg+xml"
+            else -> return null
+        }
+        return MediaInfo(width = 0, height = 0, mimeType = mime)
     }
 
     fun videoInfo(file: File): MediaInfo? = file.withRetriever { retriever ->

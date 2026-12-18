@@ -64,6 +64,8 @@ import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.withConversation
+import me.rerere.rikkahub.data.tavern.TavernPromptCompiler
+import me.rerere.rikkahub.data.tavern.isTavernDepthAnchor
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.ui.components.message.ChatMessage
 import me.rerere.rikkahub.data.model.ContextInsertionPosition
@@ -333,6 +335,22 @@ private fun ChatListNormal(
             .associateBy { it.id }
     }
     val lastMessageIndex = conversation.messageNodes.lastIndex
+    val tavernProfile = assistant?.tavernProfile
+    val hasTavernDisplayRules = remember(tavernProfile) {
+        tavernProfile?.let(TavernPromptCompiler::hasDisplayRegex) == true
+    }
+    val tavernDepths = remember(hasTavernDisplayRules, conversation.messageNodes) {
+        if (!hasTavernDisplayRules) null else {
+            var depth = 0
+            IntArray(conversation.messageNodes.size) { -1 }.also { depths ->
+                for (index in conversation.messageNodes.indices.reversed()) {
+                    if (conversation.messageNodes[index].currentMessage.isTavernDepthAnchor()) {
+                        depths[index] = depth++
+                    }
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -402,6 +420,7 @@ private fun ChatListNormal(
                             model = node.currentMessage.modelId?.let(modelById::get)
                                 ?: node.currentMessage.snapshotModel(),
                             assistant = assistant,
+                            tavernDisplayDepth = tavernDepths?.get(index)?.takeIf { it >= 0 },
                             loading = loading && !compressing && index == lastMessageIndex,
                             onRegenerate = {
                                 onRegenerate(node.currentMessage)

@@ -82,6 +82,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.replaceRegexes
+import me.rerere.rikkahub.data.tavern.TavernPromptCompiler
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
@@ -128,6 +129,7 @@ fun ChatMessage(
     onReanswerAskUser: ((UIMessagePart.Tool) -> Unit)? = null,
     onContext: (() -> Unit)? = null,
     onInsertContext: ((Boolean) -> Unit)? = null,
+    tavernDisplayDepth: Int? = null,
 ) {
     val message = node.messages[node.selectIndex]
     if (message.isContextCheckpoint) {
@@ -151,6 +153,14 @@ fun ChatMessage(
         return
     }
     val settings = LocalSettings.current.displaySetting
+    val profile = assistant?.tavernProfile
+    val hasDisplayRules = remember(profile) { profile?.let(TavernPromptCompiler::hasDisplayRegex) == true }
+    var displayParts by remember(profile, message, tavernDisplayDepth) { mutableStateOf(message.parts) }
+    LaunchedEffect(profile, message, loading, tavernDisplayDepth) {
+        if (profile != null && hasDisplayRules && !loading) {
+            displayParts = TavernPromptCompiler.transformDisplayMessage(profile, message, tavernDisplayDepth).parts
+        }
+    }
     val chatFontFamily = LocalChatFontFamily.current ?: rememberChatFontFamily(settings)
     val textStyle = LocalTextStyle.current.copy(
         fontSize = LocalTextStyle.current.fontSize * settings.fontSizeRatio,
@@ -199,7 +209,7 @@ fun ChatMessage(
             MessagePartsBlock(
                 assistant = assistant,
                 role = message.role,
-                parts = message.parts,
+                parts = displayParts,
                 annotations = message.annotations,
                 loading = loading,
                 model = model,

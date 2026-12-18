@@ -24,6 +24,9 @@ abstract class ContextRequestDAO {
     @Query("SELECT * FROM context_request WHERE conversation_id = :conversationId ORDER BY created_at DESC, id DESC")
     abstract fun observe(conversationId: String): Flow<List<ContextRequestEntity>>
 
+    @Query("SELECT * FROM context_request WHERE conversation_id = :conversationId ORDER BY created_at DESC, id DESC")
+    internal abstract suspend fun list(conversationId: String): List<ContextRequestEntity>
+
     @Query("SELECT * FROM context_request WHERE id = :id")
     abstract suspend fun get(id: String): ContextRequestEntity?
 
@@ -42,6 +45,11 @@ abstract class ContextRequestDAO {
 
     @Query("SELECT content FROM context_response_body WHERE run_id = :runId ORDER BY chunk_index")
     abstract suspend fun responseChunks(runId: String): List<String>
+
+    @Query(
+        "SELECT content FROM context_response_body WHERE conversation_id = :conversationId AND run_id = :runId ORDER BY chunk_index"
+    )
+    internal abstract suspend fun responseChunksForConversation(conversationId: String, runId: String): List<String>
 
     @Query("SELECT COUNT(*) FROM context_request WHERE run_id = :runId")
     abstract suspend fun requestCount(runId: String): Int
@@ -65,7 +73,13 @@ abstract class ContextRequestDAO {
         response: String?,
         fileUrls: String = "[]"
     ) {
-        if (response != null && requestCount(runId) > 0 && responseChunks(runId).isEmpty()) {
+        if (response != null) saveResponse(runId, conversationId, response, fileUrls)
+        finish(runId, status)
+    }
+
+    @Transaction
+    open suspend fun saveResponse(runId: String, conversationId: String, response: String, fileUrls: String) {
+        if (requestCount(runId) > 0 && responseChunks(runId).isEmpty()) {
             insertResponseChunks(response.sqliteTextChunks(ARCHIVE_CHUNK_LENGTH).mapIndexed { index, content ->
                 ContextResponseBodyEntity(
                     runId,
@@ -76,7 +90,6 @@ abstract class ContextRequestDAO {
                 )
             })
         }
-        finish(runId, status)
     }
 
     @Query(

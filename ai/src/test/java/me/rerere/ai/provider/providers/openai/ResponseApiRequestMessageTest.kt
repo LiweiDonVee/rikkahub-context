@@ -80,6 +80,36 @@ class ResponseApiRequestMessageTest {
     }
 
     @Test
+    fun `ordered system messages retain in-history positions and tool pairing`() {
+        val messages = listOf(
+            UIMessage.system("Opening"),
+            UIMessage.user("First"),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(createExecutedTool("call_1", "search", "{}", "Result")),
+            ),
+            UIMessage.system("Depth instruction"),
+            UIMessage.user("Next"),
+            UIMessage.system("Post-history"),
+        )
+        val params = createToolParams()
+        val capability = ResponseProviderCapabilities()
+        val ordered = api.buildRequestBody(capability, messages, params.copy(orderedSystemMessages = true), false)
+        val rows = ordered["input"]!!.jsonArray.map { it.jsonObject }
+        assertFalse(ordered.containsKey("instructions"))
+        assertEquals(
+            listOf("system", "user", "function_call", "function_call_output", "system", "user", "system"),
+            rows.map { (it["role"] ?: it["type"])!!.jsonPrimitive.content },
+        )
+        assertEquals("Depth instruction", rows[4]["content"]!!.jsonPrimitive.content)
+        assertEquals("Post-history", rows[6]["content"]!!.jsonPrimitive.content)
+        assertEquals(rows[2]["call_id"], rows[3]["call_id"])
+        val normal = api.buildRequestBody(capability, messages, params, false)
+        assertEquals("Opening", normal["instructions"]!!.jsonPrimitive.content)
+        assertTrue(normal["input"]!!.jsonArray.none { it.jsonObject["role"]?.jsonPrimitive?.content == "system" })
+    }
+
+    @Test
     fun `edited and legacy encrypted reasoning sends its current visible text`() {
         val part = UIMessagePart.Reasoning(
             "old text",

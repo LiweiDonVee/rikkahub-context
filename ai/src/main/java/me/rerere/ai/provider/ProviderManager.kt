@@ -7,16 +7,62 @@ import me.rerere.ai.provider.providers.google.GoogleProvider
 import me.rerere.ai.provider.providers.grok.GrokProvider
 import me.rerere.ai.provider.providers.openai.OpenAIProvider
 import me.rerere.ai.util.ImageEncodeCache
+import me.rerere.ai.ui.UIMessage
+import me.rerere.common.http.GeneratedImages
+import me.rerere.common.http.await
+import me.rerere.common.http.readGeneratedImages
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
 
 /**
  * Provider管理器，负责注册和获取Provider实例
  */
 class ProviderManager(
-    client: OkHttpClient,
+    private val client: OkHttpClient,
     context: Context,
     accountCredentials: AccountCredentialProvider,
 ) {
+    // Media creation uses the same authenticated requests as chat and image tools, but
+    // consumes the response directly into the record's staging directory.
+    suspend fun generateImageFiles(
+        setting: ProviderSetting.OpenAI,
+        params: ImageGenerationParams,
+        directory: File,
+    ): GeneratedImages = receiveImages(openAI.buildImageGenerationRequest(setting, params), directory)
+
+    suspend fun editImageFiles(
+        setting: ProviderSetting.OpenAI,
+        params: ImageEditParams,
+        directory: File,
+    ): GeneratedImages = receiveImages(openAI.buildImageEditRequest(setting, params), directory)
+
+    suspend fun generateChatImageFiles(
+        setting: ProviderSetting,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        directory: File,
+    ): GeneratedImages {
+        val request = when (setting) {
+            is ProviderSetting.OpenAI -> openAI.chatCompletionsAPI.buildNonStreamingRequest(setting, messages, params)
+            is ProviderSetting.Google -> (getProvider("google") as GoogleProvider)
+                .buildNonStreamingRequest(setting, messages, params)
+            else -> error("Unsupported chat image provider")
+        }
+        return receiveImages(request, directory)
+    }
+
+    private val openAI get() = getProvider("openai") as OpenAIProvider
+
+    private suspend fun receiveImages(request: Request, directory: File): GeneratedImages =
+        client.newCall(request).await().use { response ->
+            if (!response.isSuccessful) {
+                // The error formatter only consumes small JSON error objects.
+                error("Failed to generate image: ${response.code} ${response.peekBody(65536).string()}")
+            }
+            response.body.readGeneratedImages(directory)
+        }
+
     // 存储已注册的Provider实例
     private val providers = mutableMapOf<String, Provider<*>>()
 

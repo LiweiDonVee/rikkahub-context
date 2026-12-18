@@ -1,0 +1,28 @@
+<resources>
+  <string name="media_model_picker_search">搜索提供商、模型别名或 ID</string>
+  <string name="media_model_picker_remote_search">搜索模型别名或 ID</string>
+  <string name="media_model_picker_providers">管理通用提供商</string>
+  <string name="media_model_picker_media">独立媒体提供商</string>
+  <string name="media_model_picker_fetch">获取模型</string>
+  <string name="media_model_picker_refresh">刷新模型列表</string>
+  <string name="media_model_picker_all">显示全部</string>
+  <string name="media_model_picker_loading">正在获取模型…</string>
+  <string name="media_model_picker_failure">无法获取模型，请检查网络和提供商设置。</string>
+  <string name="media_model_picker_empty">还没有可用模型。可从提供商获取模型，或前往设置添加。</string>
+  <string name="media_model_picker_no_match">没有匹配的结果</string>
+  <string name="media_model_picker_no_models">此提供商未返回模型。</string>
+  <string name="media_model_picker_no_images">未识别出图像模型。可点“显示全部”查找自定义模型。</string>
+  <string name="media_model_picker_add_hint">选择新模型后会将其添加到“%1$s”。</string>
+  <string name="media_model_picker_add">添加并使用</string>
+  <string name="media_model_picker_alias">添加为图像模型</string>
+  <string name="media_model_picker_saved">已添加</string>
+  <string name="media_model_choose_hint">选择一个模型，开始创作</string>
+  <string name="media_model_unavailable">此模型或提供商已不可用，请重新选择。</string>
+  <string name="media_model_save_failed">保存模型失败，请重试。</string>
+  <string name="media_model_shared_hint">通用提供商里的生图模型可直接用于媒体创作。在选模时点“获取模型”可查找更多模型，也可以点右上角的加号单独配置媒体提供商。</string>
+  <string name="media_model_shared">通用</string>
+  <string name="media_model_standalone">独立</string>
+  <string name="media_model_auto">自动</string>
+  <string name="media_model_route">媒体创作的生图接口</string>
+  <string name="media_model_route_hint">自定义模型名未被识别时，可指定生图接口。此选择只影响媒体创作，不改变聊天配置。</string>
+</resources>

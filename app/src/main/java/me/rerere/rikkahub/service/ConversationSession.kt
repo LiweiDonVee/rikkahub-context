@@ -122,7 +122,7 @@ class ConversationSession(
     private suspend fun flushLocked(): Conversation {
         val latest = state.value
         if (latest === lastWritten) return latest
-        if (!existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty()) return latest
+        if (!existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty() && latest.tavernHeader == null) return latest
         val current = update(store.prepareWrite())
         store.write(previous = lastWritten.takeIf { existsInDatabase }, current = current)
         lastWritten = current

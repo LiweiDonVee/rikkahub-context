@@ -46,12 +46,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Play
+import me.rerere.ai.registry.ImageGenerationRoute
 import me.rerere.mediagen.model.ImageRole
 import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.files.MediaCreationFiles
 import me.rerere.rikkahub.data.model.MediaCreationParams
+import me.rerere.rikkahub.data.model.MediaCreationModelSelection
 import me.rerere.rikkahub.data.model.MediaCreationStatus
 import me.rerere.rikkahub.utils.getActivity
 import java.io.File
@@ -142,11 +144,26 @@ internal data class MediaCreationPresets(
         )
 }
 
-internal fun MediaGenerationProviderSetting.presets(kind: MediaKind): MediaCreationPresets = when (this) {
-    is MediaGenerationProviderSetting.OpenAI -> MediaCreationPresets(
-        resolutions = listOf("1024x1024", "1536x1024", "1024x1536"),
-        counts = IMAGE_COUNTS,
-    )
+internal fun MediaCreationModelSelection.presets(): MediaCreationPresets = when (this) {
+    is MediaCreationModelSelection.Media -> provider.presets(model.kind)
+    is MediaCreationModelSelection.Unified -> adapter?.presets(MediaKind.IMAGE) ?: when (route) {
+        ImageGenerationRoute.IMAGES -> imagesPresets()
+        ImageGenerationRoute.CHAT -> chatImagePresets()
+    }
+}
+
+private fun imagesPresets() = MediaCreationPresets(
+    resolutions = listOf("1024x1024", "1536x1024", "1024x1536"),
+    counts = IMAGE_COUNTS,
+)
+
+private fun chatImagePresets() = MediaCreationPresets(
+    resolutions = listOf("1K", "2K", "4K"),
+    aspectRatios = listOf("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"),
+)
+
+private fun MediaGenerationProviderSetting.presets(kind: MediaKind): MediaCreationPresets = when (this) {
+    is MediaGenerationProviderSetting.OpenAI -> imagesPresets()
 
     is MediaGenerationProviderSetting.Volcengine -> when (kind) {
         // 各代 Seedream 的档位不同：5.0 pro / flash 是 1K、1.5K、2K，5.0 lite 是 2K、3K、4K，4.5 是 2K、4K
@@ -181,11 +198,7 @@ internal fun MediaGenerationProviderSetting.presets(kind: MediaKind): MediaCreat
 
     // 背后是各家的模型，取值取的是多数模型都接受的那些
     is MediaGenerationProviderSetting.OpenRouter -> when (kind) {
-        MediaKind.IMAGE -> MediaCreationPresets(
-            resolutions = listOf("1K", "2K", "4K"),
-            aspectRatios = listOf("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"),
-            counts = IMAGE_COUNTS,
-        )
+        MediaKind.IMAGE -> chatImagePresets().copy(counts = IMAGE_COUNTS)
 
         MediaKind.VIDEO -> MediaCreationPresets(
             resolutions = listOf("480p", "720p", "1080p", "4K"),
@@ -224,6 +237,7 @@ internal fun MediaThumbnail(
     modifier: Modifier = Modifier,
     poster: File? = null,
     playIconSize: Dp = 20.dp,
+    contentScale: ContentScale = ContentScale.Crop,
 ) {
     Box(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
@@ -233,7 +247,7 @@ internal fun MediaThumbnail(
             AsyncImage(
                 model = poster ?: file,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -244,7 +258,7 @@ internal fun MediaThumbnail(
                 Image(
                     bitmap = it,
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                    contentScale = contentScale,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -277,6 +291,7 @@ internal suspend fun saveMediaToGallery(context: Context, file: File, mimeType: 
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val collection = if (isVideo) {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -288,7 +303,11 @@ internal suspend fun saveMediaToGallery(context: Context, file: File, mimeType: 
         try {
             val output = resolver.openOutputStream(uri)
                 ?: error(context.getString(R.string.media_creation_page_gallery_write_failed))
-            output.use { target -> file.inputStream().use { it.copyTo(target) } }
+            output.use { target -> file.inputStream().use { it.copyTo(target, 64 * 1024) } }
+            val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            check(resolver.update(uri, published, null, null) == 1) {
+                context.getString(R.string.media_creation_page_gallery_write_failed)
+            }
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e

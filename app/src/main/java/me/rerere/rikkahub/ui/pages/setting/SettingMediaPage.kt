@@ -60,8 +60,8 @@ import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.MediaModelCatalog
 import me.rerere.rikkahub.data.remote.RemoteFileStore
-import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -187,30 +187,44 @@ private fun MediaProviderList(
     }
     var deleteTarget by remember { mutableStateOf<MediaGenerationProviderSetting?>(null) }
 
-    if (settings.mediaGenerationProviders.isEmpty()) {
-        ExtensionEmptyState(
-            message = stringResource(R.string.setting_media_page_empty),
-            icon = HugeIcons.Image02,
-        )
-    } else {
-        LazyColumn(
-            modifier = modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            state = lazyListState
-        ) {
-            items(settings.mediaGenerationProviders, key = { it.id }) { provider ->
-                ReorderableItem(
-                    state = reorderableState,
-                    key = provider.id
-                ) { isDragging ->
-                    MediaProviderItem(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(longPressReorder(isDragging)),
-                        provider = provider,
-                        onEdit = { onEdit(provider) },
-                        onDelete = { deleteTarget = provider }
+    val navController = LocalNavController.current
+    val sources = remember(settings.providers) { MediaModelCatalog(emptyList(), settings.providers).groups }
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        state = lazyListState,
+    ) {
+        // 独立提供商留在列表开头，拖动索引和设置中的位置一致。
+        items(settings.mediaGenerationProviders, key = { it.id }) { provider ->
+            ReorderableItem(state = reorderableState, key = provider.id) { isDragging ->
+                MediaProviderItem(
+                    modifier = Modifier.fillMaxWidth().then(longPressReorder(isDragging)),
+                    provider = provider,
+                    onEdit = { onEdit(provider) },
+                    onDelete = { deleteTarget = provider },
+                )
+            }
+        }
+        item(key = "unified-providers") {
+            CardGroup {
+                item(
+                    onClick = { navController.navigate(Screen.SettingProvider) },
+                    headlineContent = { Text(stringResource(R.string.media_model_picker_providers)) },
+                    supportingContent = { Text(stringResource(R.string.media_model_shared_hint)) },
+                    leadingContent = { CardGroupIcon(HugeIcons.Connect) },
+                )
+                sources.filter { it.models.isNotEmpty() }.forEach { group ->
+                    item(
+                        onClick = { navController.navigate(Screen.SettingProviderDetail(group.id.toString())) },
+                        headlineContent = { Text(group.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            Text(
+                                group.models.joinToString(" · ") { it.displayName.ifBlank { it.modelId } },
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingContent = { AutoAIIcon(group.name, Modifier.size(24.dp)) },
                     )
                 }
             }

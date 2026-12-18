@@ -3,7 +3,7 @@
   <h1>RikkaHub Context Engineering</h1>
   <p><strong>上下文完全由你掌控，下一步由你决定。</strong></p>
   <p>原生 Android 上下文工程工作台</p>
-  <p><a href="https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.3.4-context.7">下载 APK</a> · <a href="docs/context-engineering/user-guide.zh-CN.md">使用指南</a> · <a href="README_EN.md">English</a> · <a href="README_ZH_TW.md">繁體中文</a></p>
+  <p><a href="https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.4.0-context.11">下载 APK</a> · <a href="docs/context-engineering/user-guide.zh-CN.md">使用指南</a> · <a href="README_EN.md">English</a> · <a href="README_ZH_TW.md">繁體中文</a></p>
 </div>
 
 基于 [RikkaHub](https://github.com/rikkahub/rikkahub) 的独立 Fork，让你自主组织模型看到的内容，并直接干预交互过程。
@@ -62,11 +62,13 @@
 
 ## 分支树与 DeepSeek 迁移
 
+打开「设置 → IM 模式」可在同一首页查看不同助手的会话。列表摘要跟随当前分支，切换助手不会合并会话或改变归属。
+
 在任意消息上选择「创建分支」，从该位置走一条新的后续路径。聊天顶部的「分支树」和消息概览里的分支图标都能切换路径、定位消息和选择回复版本。跨会话导入可直接挑选来源分支。
 
 在「设置 → 备份与恢复 → 导入导出 → DeepSeek」打开导出 ZIP。原会话各自保留，归入同一个「DeepSeek 聊天记录」助理。分支、Thinking 和 ZIP 内的附件保存在本机。再次导入补充新记录，保留本地历史与编辑。
 
-## 媒体创作与图像模型（开发分支）
+## 媒体创作与图像模型
 
 从侧栏进入「媒体创作」，新建或打开会话，点输入区的模型按钮。已启用的 OpenAI 兼容提供商和 Google 提供商下，能输出图像的模型会和独立媒体模型一起列出。可以限定提供商，也可以搜索别名或模型 ID。
 
@@ -77,7 +79,9 @@
 - 同一批图片可以点缩略图切换，也可以点开大图左右滑。回到卡片时会保留刚看到的那张。保存到相册和「用作参考」都针对当前图片，选好参考图后可以切换模型继续创作。
 - 大图边接收边写入文件，预览按屏幕尺寸采样，保存到相册时保留原始文件。一批图片里有链接失效时，已收到的图片仍可使用。独立媒体提供商与视频创作仍可使用。
 
-## 原生角色扮演开发分支
+如果服务提示「回复过大」，先看错误开头。`HTTP 502` 表示服务端返回了这个 HTTP 状态，`HTTP 200 / provider 502` 表示接口在成功响应里报告了业务错误，`read/decode` 表示读取或解析没有完成。仅凭 502 无法判断大小。使用兼容 OpenAI Images 的服务时，可点「改用链接重试」。这个选项仅对本次请求生效，重新生成可能再次计费。如果服务支持链接格式，也可在模型的自定义请求体加入 `"response_format": "url"`。网关只需返回链接，应用随后下载原图。
+
+## 原生角色扮演
 
 在「助手详情 → 角色扮演」导入 Tavern 角色卡，编辑开场白、玩家身份、世界书及生成预设。角色卡可用 V2/V3 JSON、PNG 或 CHARX。原有助手预填充仍可独立编辑，新会话的多条开场白用现有回复版本按钮切换。
 
@@ -91,11 +95,11 @@
 
 ## 安装
 
-**3.3.4-context.7** 支持 Android 8.0 / API 26 及以上。
+**3.4.0-context.11** 支持 Android 8.0 / API 26 及以上。
 
-- [ARM64 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.4-context.7/RikkaHub-Context-3.3.4-context.7-arm64-v8a-debug.apk)，适用于常见 ARM64 手机。
-- [通用 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.4-context.7/RikkaHub-Context-3.3.4-context.7-universal-debug.apk)，包含 ARM64 和 x86_64。
-- [版本与更新记录](https://github.com/LiweiDonVee/rikkahub-context/releases) · [校验文件](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.3.4-context.7/SHA256SUMS.txt)
+- [ARM64 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.0-context.11/RikkaHub-Context-3.4.0-context.11-arm64-v8a-debug.apk)，适用于常见 ARM64 手机。
+- [通用 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.0-context.11/RikkaHub-Context-3.4.0-context.11-universal-debug.apk)，包含 ARM64 和 x86_64。
+- [版本与更新记录](https://github.com/LiweiDonVee/rikkahub-context/releases) · [校验文件](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.0-context.11/SHA256SUMS.txt)
 
 本次分发使用 Debug 签名。应用包名为 `me.rerere.rikkahub.context.debug`，可与官方 RikkaHub 并存。安装后在原有设置中配置自己的 Provider、端点和模型；模型、API 和上下文组织方式由你选择。
 

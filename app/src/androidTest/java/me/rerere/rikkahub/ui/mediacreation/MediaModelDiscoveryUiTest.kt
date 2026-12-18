@@ -188,6 +188,61 @@ class MediaModelDiscoveryUiTest {
     }
 
     @Test
+    fun gatewayStatusAndProviderCodesStayDistinctUntilManualUrlRetry() = runBlocking<Unit> {
+        ImageServer().use { server ->
+            val model = Model(modelId = "status-test", displayName = "Status Studio", type = ModelType.IMAGE)
+            val provider = ProviderSetting.OpenAI(
+                name = providerName, baseUrl = server.baseUrl, apiKey = "synthetic-key", models = listOf(model),
+            )
+            val now = System.currentTimeMillis()
+            val draft = MediaCreationDraft(prompt = "Draw a mountain")
+            koin.get<MediaCreationDAO>().insertSession(
+                MediaCreationSessionEntity(sessionId.toString(), "Studio", Json.encodeToString(draft), now, now),
+            )
+            try {
+                store.update { it.copy(providers = listOf(provider) + it.providers) }
+                open().use {
+                    await("image provider") { visible(model.displayName) && visible(draft.prompt) }
+                    val retry = context.getString(R.string.media_creation_page_retry)
+                    click(context.getString(R.string.media_creation_page_generate))
+                    val expected = listOf("HTTP 502", "HTTP 200 / provider 502", "HTTP 200 / read/decode", "HTTP 502")
+                    expected.forEachIndexed { i, source ->
+                        await("error from $source") {
+                            val record = repository.getRecordsOfSession(sessionId).singleOrNull()
+                            record?.status == MediaCreationStatus.FAILED && record.error.orEmpty().startsWith(source) &&
+                                visible(record.error.orEmpty()) && visible(retry)
+                        }
+                        val error = repository.getRecordsOfSession(sessionId).single().error.orEmpty()
+                        check("synthetic-key" !in error && draft.prompt !in error)
+                        check(("回复过大" in error) == (source == "HTTP 502"))
+                        screenshot("http-$i")
+                        assertEquals(i + 1, server.requests.size)
+                        val retryUrl = context.getString(R.string.media_image_retry_url)
+                        if (i == 2) check(!visible(retryUrl))
+                        if (i == 0 || i == 3) check(visible(retryUrl))
+                        click(if (i == 3) retryUrl else retry)
+                    }
+                    await("explicit URL retry") {
+                        repository.getRecordsOfSession(sessionId).singleOrNull()?.status == MediaCreationStatus.SUCCEEDED &&
+                            visible(context.getString(R.string.media_creation_page_save_to_gallery))
+                    }
+                    val record = repository.getRecordsOfSession(sessionId).single()
+                    check(server.second.contentEquals(repository.resolve(record.outputs.single().path).readBytes()))
+                    val posts = server.requests.filter { it.line.startsWith("POST ") }
+                    assertEquals(5, posts.size)
+                    check(posts.take(4).none { "response_format" in it.body })
+                    check(store.settingsFlow.value.providers.single { it.id == provider.id } == provider)
+                    assertEquals(1, server.requests.count { it.line.startsWith("GET ") })
+                    screenshot("url-retry")
+                }
+            } finally {
+                store.update { it.copy(providers = it.providers.filterNot { item -> item.id == provider.id }) }
+                repository.deleteSession(sessionId)
+            }
+        }
+    }
+
+    @Test
     fun chatMirrorsAndExpiredLinksKeepTheUsableImage() = runBlocking<Unit> {
         ImageServer().use { server ->
             val model = Model(
@@ -857,6 +912,17 @@ private class ImageServer(private val wide: WidePng? = null) : Closeable {
                     return@use
                 }
                 val (code, reply) = when {
+                    "status-test" in requests.last().body -> when (requests.size) {
+                        1, 4 -> 502 to """{"error":{"message":"回复过大"}}"""
+                        2 -> 200 to """{"error":{"code":502,"message":"Relay error synthetic-key"}}"""
+                        3 -> 200 to "{\"data\":[{\"b64_json\":\"AQID"
+                        else -> {
+                            val body = Json.parseToJsonElement(requests.last().body).jsonObject
+                            if (body["response_format"]?.jsonPrimitive?.content == "url") {
+                                200 to """{"data":[{"url":"${baseUrl}download?sig=1"}]}"""
+                            } else 400 to """{"error":{"message":"URL was not selected"}}"""
+                        }
+                    }
                     "partial-chat" in requests.last().body -> {
                         val encoded = Base64.encodeToString(first, Base64.NO_WRAP)
                         200 to """{"choices":[{"message":{"role":"assistant",

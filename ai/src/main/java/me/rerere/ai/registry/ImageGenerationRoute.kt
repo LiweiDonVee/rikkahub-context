@@ -15,11 +15,13 @@ enum class ImageGenerationRoute { IMAGES, CHAT }
 
 // Match specific families, never display names, input vision or built-in tools.
 private val delimiters = Regex("""[^a-z0-9]+""")
-private val nonImage = Regex("""\b(?:embed(?:ding)?s?|rerank(?:er)?|video|i2v|t2v|seedance|veo|sora|ocr|caption(?:ing)?)\b""")
+private val nonImage =
+    Regex("""\b(?:embed(?:ding)?s?|rerank(?:er)?|video|i2v|t2v|seedance|veo|sora|ocr|caption(?:ing)?)\b""")
 private val imagesFamily = Regex(
     """\b(?:gpt-image|chatgpt-image|dall-?e|seedream|qwen-image|stable-diffusion|sdxl|flux-?[12]|imagen-?[34]|grok-imagine-image|grok-2-image|z-image|cogview-?\d*)\b"""
 )
-private val imageTypes = setOf("image", "images", "image_generation", "image-generation", "text-to-image", "text_to_image")
+private val imageTypes =
+    setOf("image", "images", "image_generation", "image-generation", "text-to-image", "text_to_image")
 private val chatFamily = Regex("""\b(?:gemini-(?:[a-z0-9]+-)*image|nano-?banana)\b""")
 
 private fun inferredRoute(modelId: String): ImageGenerationRoute? {
@@ -58,7 +60,9 @@ private fun JsonObject.modalities(direction: String): List<Modality>? {
     val architecture = this["architecture"] as? JsonObject
     val key = direction + "_modalities"
     val values = listOf(
-        this[key], this[direction + "Modalities"], architecture?.get(key),
+        this[key],
+        this[direction + "Modalities"],
+        architecture?.get(key),
         (this["modalities"] as? JsonObject)?.get(direction),
     ).firstNotNullOfOrNull { it.tokens().takeIf { tokens -> tokens.isNotEmpty() } } ?: return null
     return Modality.entries.filter { it.name.lowercase() in values }

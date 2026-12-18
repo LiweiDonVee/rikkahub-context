@@ -140,7 +140,7 @@ class BackupManagerTest {
         liveDatabase.close()
         assertTrue(BackupManager.applyPendingRestore(context, JsonInstant))
         liveDatabase = AppDatabaseFactory.create(context)
-        assertEquals(35, liveDatabase.openHelper.readableDatabase.version)
+        assertEquals(37, liveDatabase.openHelper.readableDatabase.version)
         assertEquals(branches, liveDatabase.conversationBranchDao().branches(conversation))
         assertEquals(paths, liveDatabase.conversationBranchDao().path("hidden"))
         assertEquals(listOf("request chunk"), liveDatabase.contextRequestDao().bodyChunks("fixture-request"))
@@ -150,7 +150,7 @@ class BackupManagerTest {
 
     @Test fun safeModeExportsAReadableSnapshotWhenRoomCannotOpen() = runBlocking {
         val databasePath = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME)
-        liveDatabase.openHelper.writableDatabase.version = 36
+        liveDatabase.openHelper.writableDatabase.version = 38
         liveDatabase.close()
         liveDatabase = AppDatabaseFactory.create(context)
         assertTrue(runCatching { liveDatabase.openHelper.readableDatabase }.isFailure)
@@ -166,7 +166,7 @@ class BackupManagerTest {
             val config = SQLiteConfiguration.configure(context,
                 SQLiteDatabaseConfiguration(file.absolutePath, SQLiteDatabase.OPEN_READONLY))
             SQLiteDatabase.openDatabase(config, null) { error("Synthetic database is corrupt") }.use { database ->
-                assertEquals(36, database.version)
+                assertEquals(38, database.version)
                 database.query("SELECT text FROM backup_probe").use {
                     assertTrue(it.moveToFirst())
                     assertEquals("live", it.getString(0))

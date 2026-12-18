@@ -187,8 +187,8 @@ class ChatCompletionsAPI(
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
+                trySend(chunk).onFailure {
+                    Log.w(TAG, "onEvent: chunk dropped")
                 }
             }
         }
@@ -651,7 +651,6 @@ class ChatCompletionsAPI(
                                             put("url", encodedImage.base64)
                                         })
                                     }.onFailure {
-                                        it.printStackTrace()
                                         put("type", "text")
                                         put("text", "")
                                     }
@@ -709,7 +708,6 @@ class ChatCompletionsAPI(
                                             put("url", encodedImage.base64)
                                         })
                                     }.onFailure {
-                                        it.printStackTrace()
                                         put("type", "text")
                                         put("text", "")
                                     }
@@ -757,7 +755,7 @@ class ChatCompletionsAPI(
                                         put("url", encodedImage.base64)
                                     })
                                 }.onFailure {
-                                    Log.w(TAG, "encode tool result image failed: ${part.url}", it)
+                                    Log.w(TAG, "encode tool result image failed")
                                     put("type", "text")
                                     put("text", "Error: Failed to encode image to base64")
                                 }
@@ -790,7 +788,9 @@ class ChatCompletionsAPI(
             jsonObject["content"]?.jsonArrayOrNull.orEmpty().filter {
                 it.jsonObjectOrNull?.get("type")?.jsonPrimitiveOrNull?.contentOrNull == "image_url"
             }
-        } else emptyList()
+        } else {
+            emptyList()
+        }
 
         return UIMessage(
             role = role,
@@ -829,7 +829,8 @@ class ChatCompletionsAPI(
                     val value = imageObject["image_url"] ?: return@forEach
                     val url = value.jsonObjectOrNull?.get("url")?.jsonPrimitiveOrNull?.contentOrNull
                         ?: value.jsonPrimitiveOrNull?.contentOrNull ?: return@forEach
-                    if ((url.startsWith("data:image/") || (allowImageUrls && url.toHttpUrlOrNull() != null)) && seen.add(url)) {
+                    if ((url.startsWith("data:image/") || (allowImageUrls && url.toHttpUrlOrNull() != null)) &&
+                        seen.add(url)) {
                         add(UIMessagePart.Image(url))
                     }
                 }

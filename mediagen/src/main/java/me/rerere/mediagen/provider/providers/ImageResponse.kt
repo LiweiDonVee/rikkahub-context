@@ -4,12 +4,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.common.http.GeneratedImages
 import me.rerere.common.http.await
-import me.rerere.common.http.readGeneratedImages
+import me.rerere.common.http.readImageFiles
 import me.rerere.mediagen.model.MediaGenerationError
 import me.rerere.mediagen.model.MediaGenerationOutput
 import me.rerere.mediagen.model.MediaGenerationStatus
 import me.rerere.mediagen.model.MediaGenerationTask
 import me.rerere.mediagen.model.MediaGenerationUsage
+import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -17,22 +18,13 @@ import kotlin.uuid.Uuid
 
 internal suspend fun OkHttpClient.executeImages(
     request: Request,
+    setting: MediaGenerationProviderSetting,
     provider: String,
     model: String,
     directory: File,
 ): MediaGenerationTask = withContext(Dispatchers.IO) {
-    newCall(request).await().use { response ->
-        if (!response.isSuccessful) {
-            val text = response.peekBody(65536).string()
-            val root = runCatching { mediaGenerationJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject }
-                .getOrNull()
-            val error = root?.obj("error") ?: root
-            throw MediaGenerationApiException(
-                provider, response.code, error?.string("code") ?: error?.string("type"),
-                error?.string("message")?.take(512) ?: response.message,
-            )
-        }
-        response.body.readGeneratedImages(directory).asMediaTask(provider, model)
+    newMediaCall(request.withCustomHeaders(setting)).await().use { response ->
+        response.readImageFiles(directory).asMediaTask(provider, model)
     }
 }
 
@@ -51,7 +43,9 @@ fun GeneratedImages.asMediaTask(provider: String, fallbackModel: String): MediaG
             code = errorCode ?: finishReason?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]{1,48}")) },
             message = errorMessage ?: "The provider returned no final image",
         )
-    } else null
+    } else {
+        null
+    }
     return MediaGenerationTask(
         id = Uuid.random().toString(),
         provider = provider,

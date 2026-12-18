@@ -1,5 +1,6 @@
 package me.rerere.mediagen.provider.providers.openai
 
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
@@ -11,6 +12,7 @@ import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaGenerationRequest
 import me.rerere.mediagen.model.MediaGenerationStatus
 import me.rerere.mediagen.model.MediaKind
+import me.rerere.mediagen.provider.MediaGenerationCustomHeader
 import me.rerere.mediagen.provider.MediaGenerationManager
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.mediagen.provider.providers.MediaGenerationApiException
@@ -18,6 +20,8 @@ import me.rerere.mediagen.provider.providers.bodyAsString
 import me.rerere.mediagen.provider.providers.fakeClient
 import me.rerere.mediagen.provider.providers.jsonResponse
 import me.rerere.mediagen.provider.providers.mediaGenerationJson
+import me.rerere.mediagen.provider.providers.newMediaCall
+import okhttp3.Headers.Companion.toHeaders
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertEquals
@@ -28,6 +32,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.concurrent.CopyOnWriteArrayList
 
 class OpenAIMediaGenerationProviderTest {
     @get:Rule
@@ -38,6 +45,74 @@ class OpenAIMediaGenerationProviderTest {
         baseUrl = "https://example.com/v1/",
     )
     private val model = MediaGenerationModel(modelId = "gpt-image-2", kind = MediaKind.IMAGE)
+
+    @Test
+    fun customHeadersReachBothDiskAndInMemoryImageRequests() = runBlocking {
+        val requests = mutableListOf<Request>()
+        val manager = MediaGenerationManager(fakeClient(requests) {
+            jsonResponse(it, """{"data":[{"b64_json":"aGVsbG8="}]}""")
+        })
+        val configured = setting.copy(
+            customHeaders = listOf(
+                MediaGenerationCustomHeader("authorization", "Bearer override"),
+                MediaGenerationCustomHeader("X-Project", "synthetic"),
+            ),
+        )
+        for (directory in listOf(null, tempFolder.root)) {
+            val input = MediaGenerationRequest(prompt = "cat", imageDirectory = directory)
+            val output = manager.create(configured, model, input).getOrThrow().outputs.single()
+            if (directory == null) {
+                assertEquals("hello", output.data!!.decodeToString())
+            } else {
+                assertNull(output.data)
+                assertEquals("hello", output.file!!.readText())
+            }
+        }
+        assertEquals(2, requests.size)
+        requests.forEach {
+            assertEquals(listOf("Bearer override"), it.headers("Authorization"))
+            assertEquals("synthetic", it.header("X-Project"))
+        }
+    }
+
+    @Test
+    fun downloadKeepsCredentialsOnLocalRedirectAndStripsThemOnPortChange() {
+        val api = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val cdn = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val observed = CopyOnWriteArrayList<Pair<String?, String?>>()
+        fun endpoint(server: HttpServer, path: String, location: String?) {
+            server.createContext(path) { exchange ->
+                val headers = exchange.requestHeaders
+                observed.add(headers.getFirst("Authorization") to headers.getFirst("X-Api-Key"))
+                if (location != null) exchange.responseHeaders.add("Location", location)
+                exchange.sendResponseHeaders(if (location == null) 204 else 302, -1)
+                exchange.close()
+            }
+        }
+        try {
+            endpoint(api, "/start", "/media")
+            endpoint(api, "/media", "http://127.0.0.1:${cdn.address.port}/image")
+            endpoint(cdn, "/image", null)
+            api.start()
+            cdn.start()
+            val configured = setting.copy(
+                baseUrl = "http://127.0.0.1:${api.address.port}",
+                customHeaders = listOf(
+                    MediaGenerationCustomHeader("Authorization", "Bearer test"),
+                    MediaGenerationCustomHeader("X-Api-Key", "synthetic"),
+                ),
+            )
+            val url = "${configured.baseUrl}/start"
+            val request = Request.Builder().url(url).headers(configured.downloadHeaders(url).toHeaders()).build()
+            val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
+            client.newMediaCall(request).execute().use { assertEquals(204, it.code) }
+            val authorized = "Bearer test" to "synthetic"
+            assertEquals(listOf(authorized, authorized, null to null), observed.toList())
+        } finally {
+            api.stop(0)
+            cdn.stop(0)
+        }
+    }
 
     @Test
     fun generationBodyLetsPublicFieldsOverrideExtraParameters() {

@@ -91,12 +91,18 @@ class AliyunMediaGenerationProviderTest {
             generation.buildBody(wan, MediaGenerationRequest(prompt = "cat", aspectRatio = "16:9"))
         }
         assertThrows(IllegalArgumentException::class.java) {
-            generation.buildBody(wan, MediaGenerationRequest(inputs = listOf(MediaGenerationInput.Image("https://e.com/a.png"))))
+            generation.buildBody(
+                wan,
+                MediaGenerationRequest(inputs = listOf(MediaGenerationInput.Image("https://e.com/a.png")))
+            )
         }
         assertThrows(IllegalArgumentException::class.java) {
             generation.buildBody(
                 wan,
-                MediaGenerationRequest(prompt = "cat", inputs = listOf(MediaGenerationInput.Audio("https://e.com/a.mp3"))),
+                MediaGenerationRequest(
+                    prompt = "cat",
+                    inputs = listOf(MediaGenerationInput.Audio("https://e.com/a.mp3"))
+                ),
             )
         }
     }
@@ -180,7 +186,7 @@ class AliyunMediaGenerationProviderTest {
         })
         // 不含占位符的地址（如旧的 dashscope 域名）原样使用，不需要 workspaceId
         val setting = MediaGenerationProviderSetting.Aliyun(apiKey = "key", baseUrl = "https://dash.example.com/api/v1")
-        val video = setting.models.single { it.kind == MediaKind.VIDEO }
+        val video = setting.models.single { it.modelId == "wan3.0-video" }
 
         val image = manager.generate(setting, wan, MediaGenerationRequest(prompt = "cat")).toList().single()
         assertEquals(MediaGenerationStatus.SUCCEEDED, image.status)
@@ -221,7 +227,7 @@ class AliyunMediaGenerationProviderTest {
             }
         })
         val setting = MediaGenerationProviderSetting.Aliyun(apiKey = "key", workspaceId = " llm-abc ")
-        val video = setting.models.single { it.kind == MediaKind.VIDEO }
+        val video = setting.models.single { it.modelId == "wan3.0-video" }
 
         manager.create(setting, wan, MediaGenerationRequest(prompt = "cat")).getOrThrow()
         manager.create(setting, video, MediaGenerationRequest(prompt = "cat")).getOrThrow()
@@ -248,7 +254,7 @@ class AliyunMediaGenerationProviderTest {
     fun aliyunRequiresWorkspaceIdForTheWorkspaceDomain() = runBlocking {
         val manager = MediaGenerationManager(fakeClient { error("missing workspaceId must not hit the network") })
         val setting = MediaGenerationProviderSetting.Aliyun(apiKey = "key")
-        val video = setting.models.single { it.kind == MediaKind.VIDEO }
+        val video = setting.models.single { it.modelId == "wan3.0-video" }
 
         val request = MediaGenerationRequest(prompt = "cat")
         assertTrue(manager.create(setting, wan, request).exceptionOrNull() is IllegalArgumentException)

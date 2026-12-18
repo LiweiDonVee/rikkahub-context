@@ -1,5 +1,16 @@
 # 验证记录
 
+## 3.4.0-context.11
+
+- GitHub Debug 的 ARM64、通用包构建与 Spotless 检查通过。两个包的签名沿用此前版本，39 个 DEX 和 32 个内置网页文件的内容逐一一致。
+- AI、应用、公共网络层、媒体生成和搜索模块共通过 1,059 项 JVM 测试。需要本机真实 DeepSeek 归档的可选测试跳过。
+- Android 15 x86_64 隔离模拟器安装通用包，设备上的 APK 与发布文件哈希相同。共通过 69 个不同用例，涵盖 52 个数据与会话测试、9 个工作台和角色扮演场景、8 个媒体创作场景。两个旧测试依赖过时或错误语言的按钮文本，改为读取界面资源后复测通过。
+- 数据库迁移覆盖上游和 Fork 的两种版本 35，以及带角色扮演资料的版本 36。检查切换分支后的会话摘要、孤立 UTF-16 代理字符、请求归档和备份恢复。
+- `ContextWorkbenchUiTest` 验证非当前分支拼接、Responses 断流后手动继续、历史提问重选、预填充编辑，另核对切换开场白、分支切换后世界书命中与请求归档。
+- `MediaModelDiscoveryUiTest.gatewayStatusAndProviderCodesStayDistinctUntilManualUrlRetry` 在同一创作会话分别呈现 HTTP 502、HTTP 200 中的业务码 502 和截断响应。手动点「改用链接重试」才发送指定 URL 格式的新请求，随后下载 JPEG，原设置保持不变。
+- `largeImageGenerationPreviewSaveAndReopen` 通过本地 HTTP 服务返回 9600 × 5600 的 PNG，原图 161,333,280 字节。生成只提交一次，记录、相册与重开后的 SHA-256 均与源文件一致。
+- 以上网络测试使用合成数据和本地服务，未验证真实中转限制或厂商是否支持链接格式，未在实体手机上运行。
+
 ## 3.3.2-context.6
 
 - 925 项 JVM 测试通过，1 项可选真实数据测试跳过。GitHub Debug 构建与 Spotless 检查通过。

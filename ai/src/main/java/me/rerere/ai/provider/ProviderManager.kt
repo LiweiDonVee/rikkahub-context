@@ -6,11 +6,11 @@ import me.rerere.ai.provider.providers.claude.ClaudeProvider
 import me.rerere.ai.provider.providers.google.GoogleProvider
 import me.rerere.ai.provider.providers.grok.GrokProvider
 import me.rerere.ai.provider.providers.openai.OpenAIProvider
-import me.rerere.ai.util.ImageEncodeCache
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.util.ImageEncodeCache
 import me.rerere.common.http.GeneratedImages
 import me.rerere.common.http.await
-import me.rerere.common.http.readGeneratedImages
+import me.rerere.common.http.readImageFiles
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -55,13 +55,7 @@ class ProviderManager(
     private val openAI get() = getProvider("openai") as OpenAIProvider
 
     private suspend fun receiveImages(request: Request, directory: File): GeneratedImages =
-        client.newCall(request).await().use { response ->
-            if (!response.isSuccessful) {
-                // The error formatter only consumes small JSON error objects.
-                error("Failed to generate image: ${response.code} ${response.peekBody(65536).string()}")
-            }
-            response.body.readGeneratedImages(directory)
-        }
+        client.newCall(request).await().use { it.readImageFiles(directory) }
 
     // 存储已注册的Provider实例
     private val providers = mutableMapOf<String, Provider<*>>()

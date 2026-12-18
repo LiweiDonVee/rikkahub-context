@@ -7,10 +7,14 @@ import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.common.http.readImageFiles
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.mediagen.model.MediaGenerationRequest
 import me.rerere.common.http.readGeneratedImages
 import me.rerere.mediagen.provider.providers.asMediaTask
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
@@ -82,16 +86,56 @@ class UnifiedImageGenerationTest {
         assertTrue(result.outputs.isEmpty() && result.error != null)
     }
 
+    private fun failure(status: Int, body: String, secrets: List<String> = emptyList()): me.rerere.mediagen.model.MediaGenerationError {
+        val response = Response.Builder()
+            .request(Request.Builder().url("https://example.invalid/images").build())
+            .protocol(Protocol.HTTP_1_1).code(status).message("test")
+            .body(body.toResponseBody()).build()
+        val exception = try {
+            response.use { it.readImageFiles(directory.root) }
+            throw AssertionError("Expected an image response failure")
+        } catch (e: Exception) {
+            e
+        }
+        return exception.imageGenerationError(secrets)
+    }
+
     @Test
     fun adapterErrorKeepsOnlyBoundedSanitizedProviderDetails() {
-        val failure = Exception(
-            """Failed to get response: 400 {"error":{"code":"bad_size","message":"Invalid size KEY2 Bearer abc https://example.invalid/token","detail":"private"}}"""
-        ).imageGenerationError(listOf("KEY1", "KEY2"))
+        val failure = this.failure(
+            400,
+            """{"error":{"code":"bad_size","message":"Invalid size KEY2 Bearer abc https://example.invalid/token","detail":"private"}}""",
+            listOf("KEY1", "KEY2"),
+        )
         assertEquals("HTTP 400 / bad_size", failure.code)
         assertEquals("Invalid size [redacted] [redacted] [redacted]", failure.message)
 
-        val plain = Exception("Failed to generate image: 503 private server page").imageGenerationError(emptyList())
+        val plain = this.failure(503, "private server page")
         assertEquals("HTTP 503", plain.code)
         assertTrue("private" !in plain.message)
+        assertEquals(240, this.failure(502, """{"message":"${"x".repeat(500)}"}""").message.length)
+    }
+
+    @Test
+    fun statusComesOnlyFromHeadersAndSizeOnlyFromProviderDetails() {
+        assertEquals("回复过大", failure(502, "回复过大").message)
+        assertEquals("Bad Gateway", failure(502, "Bad Gateway").message)
+        val generic = failure(502, "<html>private</html>")
+        assertEquals("HTTP 502", generic.code)
+        assertTrue("private" !in generic.message && "large" !in generic.message)
+        val spoof = java.io.IOException("Failed to generate image: 502 private").imageGenerationError(emptyList())
+        assertEquals(null, spoof.code)
+        assertTrue("502" !in spoof.message && "private" !in spoof.message)
+    }
+
+    @Test
+    fun successfulHttpCanCarryProviderErrorOrTruncatedData() {
+        val provider = failure(200, """{"error":{"code":502,"message":"gateway KEY2"}}""", listOf("KEY2"))
+        assertEquals("HTTP 200 / provider 502", provider.code)
+        assertEquals("gateway [redacted]", provider.message)
+
+        val truncated = failure(200, """{"data":[{"b64_json":"AQID""")
+        assertEquals("HTTP 200 / read/decode", truncated.code)
+        assertTrue("AQID" !in truncated.message && "502" !in truncated.message)
     }
 }

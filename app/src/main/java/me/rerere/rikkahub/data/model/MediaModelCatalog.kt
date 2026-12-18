@@ -35,6 +35,13 @@ data class MediaModelGroup(
 )
 
 sealed interface MediaCreationModelSelection {
+    /** Only the OpenAI Images protocol can request a URL in place of the image payload. */
+    val canRequestImageUrl: Boolean
+        get() = when (this) {
+            is Media -> provider is MediaGenerationProviderSetting.OpenAI && model.kind == MediaKind.IMAGE
+            is Unified -> provider is ProviderSetting.OpenAI && route == ImageGenerationRoute.IMAGES && adapter == null
+        }
+
     val providerId: Uuid
     val providerName: String
     val model: MediaGenerationModel
@@ -59,11 +66,15 @@ sealed interface MediaCreationModelSelection {
         // 同一个提供商的两个别名可以指向同一模型、使用不同的覆盖配置。历史记录必须能找回准确的一项。
         override val providerId = UUID.nameUUIDFromBytes("media:$ownerId:${original.id}".toByteArray()).toKotlinUuid()
         override val model = MediaGenerationModel(original.modelId, MediaKind.IMAGE, original.displayName, providerId)
+
         // 这些官方站点有专门的参考图格式或异步任务协议。只按真实主机匹配，不能用中转的显示名判断。
         val adapter = when ((provider as? ProviderSetting.OpenAI)?.baseUrl?.toHttpUrlOrNull()?.host) {
             "openrouter.ai" -> MediaGenerationProviderSetting.OpenRouter(id = providerId, models = listOf(model))
             "api.apimart.ai" -> MediaGenerationProviderSetting.ApiMart(id = providerId, models = listOf(model))
-            "ark.cn-beijing.volces.com" -> MediaGenerationProviderSetting.Volcengine(id = providerId, models = listOf(model))
+            "ark.cn-beijing.volces.com" -> MediaGenerationProviderSetting.Volcengine(
+                id = providerId,
+                models = listOf(model)
+            )
             else -> null
         }?.takeIf {
             route == ImageGenerationRoute.IMAGES ||
@@ -149,15 +160,25 @@ class MediaModelCatalog(
             media.forEach { provider ->
                 val saved = provider.models.filter { it.modelId.isNotBlank() }.mapNotNull { provider.selection(it) }
                 items.addAll(saved)
-                add(MediaModelGroup(provider.id, provider.name.ifBlank { provider::class.simpleName.orEmpty() },
-                    false, provider.canListImages(), saved.map { it.model }))
+                add(MediaModelGroup(
+                    provider.id,
+                    provider.name.ifBlank { provider::class.simpleName.orEmpty() },
+                    false,
+                    provider.canListImages(),
+                    saved.map { it.model }
+                ))
             }
             providers.filter { it.enabled }.forEach { provider ->
                 val saved = provider.models.mapNotNull { provider.imageSelection(it) }
                 if (saved.isNotEmpty() || provider.canListImages()) {
                     items.addAll(saved)
-                    add(MediaModelGroup(provider.id, provider.name.ifBlank { provider::class.simpleName.orEmpty() },
-                        true, provider.canListImages(), saved.map { it.model }))
+                    add(MediaModelGroup(
+                        provider.id,
+                        provider.name.ifBlank { provider::class.simpleName.orEmpty() },
+                        true,
+                        provider.canListImages(),
+                        saved.map { it.model }
+                    ))
                 }
             }
         }
@@ -189,11 +210,14 @@ suspend fun Settings.discoverMediaModels(group: MediaModelGroup, manager: Provid
     // OpenRouter 把只支持 Images 的模型放在 /images/models，普通聊天目录可能没有这一项。
     val router = source is ProviderSetting.OpenAI && (
         source.baseUrl.toHttpUrlOrNull()?.host == "openrouter.ai" ||
-            (!group.unified && mediaGenerationProviders.any { it.id == group.id && it is MediaGenerationProviderSetting.OpenRouter })
+            (!group.unified &&
+                mediaGenerationProviders.any { it.id == group.id && it is MediaGenerationProviderSetting.OpenRouter })
         )
     val lookup = if (router) {
         source.copy(baseUrl = "${source.baseUrl.trimEnd('/')}/images")
-    } else source
+    } else {
+        source
+    }
     return manager.getProviderByType(lookup).listModels(lookup)
         .filter { it.type != ModelType.EMBEDDING }
         .map { if (router) it.forImagesApi() else it }
@@ -207,7 +231,9 @@ fun Settings.withMediaModel(group: MediaModelGroup, remote: Model): Settings {
         return copy(mediaGenerationProviders = mediaGenerationProviders.map { provider ->
             if (provider.id != group.id || !provider.canListImages() ||
                 provider.models.any { it.modelId == remote.modelId && it.kind == MediaKind.IMAGE }
-            ) return@map provider
+            ) {
+                return@map provider
+            }
             val model = MediaGenerationModel(remote.modelId, MediaKind.IMAGE, remote.displayName)
             provider.copyProvider(models = provider.models + model)
         })
@@ -215,11 +241,17 @@ fun Settings.withMediaModel(group: MediaModelGroup, remote: Model): Settings {
     return copy(providers = providers.map { provider ->
         if (provider.id != group.id || !provider.canListImages()) return@map provider
         val existing = provider.models.firstOrNull { it.modelId == remote.modelId }
-        val route = if (provider is ProviderSetting.Google) ImageGenerationRoute.CHAT
-            else remote.imageGenerationRoute() ?: ImageGenerationRoute.IMAGES
+        val route = if (provider is ProviderSetting.Google) {
+            ImageGenerationRoute.CHAT
+        } else {
+            remote.imageGenerationRoute() ?: ImageGenerationRoute.IMAGES
+        }
         if (existing != null) {
-            if (existing.imageGenerationRoute() != null || existing.type == ModelType.EMBEDDING) provider
-            else provider.editModel(existing.copy(mediaImageRoute = route))
+            if (existing.imageGenerationRoute() != null || existing.type == ModelType.EMBEDDING) {
+                provider
+            } else {
+                provider.editModel(existing.copy(mediaImageRoute = route))
+            }
         } else {
             val model = remote.withRegistryDefaults()
             provider.addModel(

@@ -34,7 +34,8 @@ class MediaModelCatalogTest {
     fun sameAliasAcrossProvidersAndModelOverridesStayDistinctOnReload() {
         val a = Model(modelId = "gpt-image-1", displayName = "A")
         val b = Model(
-            modelId = a.modelId, displayName = "B",
+            modelId = a.modelId,
+            displayName = "B",
             providerOverwrite = ProviderSetting.OpenAI(baseUrl = "https://override.invalid/v1", apiKey = "override"),
         )
         val provider = ProviderSetting.OpenAI(models = listOf(a, b))
@@ -54,7 +55,9 @@ class MediaModelCatalogTest {
     @Test
     fun onlySelectedAliasIsAddedAndExistingChatSettingsSurvive() {
         val original = Model(
-            modelId = "alias", displayName = "My chat", contextLength = 2048,
+            modelId = "alias",
+            displayName = "My chat",
+            contextLength = 2048,
             customHeaders = listOf(CustomHeader("X-Project", "test")),
         )
         val provider = ProviderSetting.OpenAI(models = listOf(original), apiKey = "fixture")
@@ -73,8 +76,10 @@ class MediaModelCatalogTest {
         val added = updated.withMediaModel(group, extra)
         assertEquals(listOf("alias", "remote"), added.providers.single().models.map { it.modelId })
         assertEquals(ModelType.CHAT, added.providers.single().models.last().type)
-        assertEquals(ImageGenerationRoute.CHAT,
-            (added.mediaModelCatalog().selections.last() as MediaCreationModelSelection.Unified).route)
+        assertEquals(
+            ImageGenerationRoute.CHAT,
+            (added.mediaModelCatalog().selections.last() as MediaCreationModelSelection.Unified).route
+        )
         assertEquals(added, added.withMediaModel(group, extra))
         assertEquals(settings.chatModelId, added.chatModelId)
     }
@@ -82,15 +87,22 @@ class MediaModelCatalogTest {
     @Test
     fun dedicatedProtocolsFollowTheEffectiveHostOnly() {
         val model = Model(
-            modelId = "custom", type = ModelType.IMAGE,
+            modelId = "custom",
+            type = ModelType.IMAGE,
             customHeaders = listOf(CustomHeader("X-Custom", "chosen")),
         )
         fun selection(host: String, alias: Model = model): MediaCreationModelSelection.Unified {
             val source = ProviderSetting.OpenAI(
-                name = "OpenRouter", apiKey = "one,two", baseUrl = "https://$host/test/v1/",
-                customHeaders = listOf(CustomHeader("X-Custom", "parent")), models = listOf(alias),
+                name = "OpenRouter",
+                apiKey = "one,two",
+                baseUrl = "https://$host/test/v1/",
+                customHeaders = listOf(CustomHeader("X-Custom", "parent")),
+                models = listOf(alias),
             )
-            return MediaModelCatalog(emptyList(), listOf(source)).selections.single() as MediaCreationModelSelection.Unified
+            return MediaModelCatalog(
+                emptyList(),
+                listOf(source)
+            ).selections.single() as MediaCreationModelSelection.Unified
         }
         val keys = KeyRoulette.default()
         val router = selection("openrouter.ai").authorizedAdapter(keys) as MediaGenerationProviderSetting.OpenRouter

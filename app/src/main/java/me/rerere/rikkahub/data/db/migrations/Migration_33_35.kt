@@ -20,7 +20,7 @@ val Migration_34_35 = object : Migration(34, 35) {
     override fun migrate(db: SupportSQLiteDatabase) = createContextAndBranchTables(db)
 }
 
-private fun createContextAndBranchTables(db: SupportSQLiteDatabase) {
+internal fun createContextAndBranchTables(db: SupportSQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS `context_request` (`id` TEXT NOT NULL, `conversation_id` TEXT NOT NULL, " +
             "`run_id` TEXT NOT NULL, `response_message_id` TEXT NOT NULL, `protocol` TEXT NOT NULL, `endpoint` " +

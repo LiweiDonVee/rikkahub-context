@@ -5,4 +5,6 @@
     <string name="media_creation_page_select_output">Result %1$d of %2$d</string>
     <string name="media_creation_error_invalid_image">No valid image was found in the response.</string>
     <string name="media_creation_images_partial">Saved %1$d. Could not open %2$d more.</string>
+    <string name="media_image_retry_url">Retry with a link</string>
+    <string name="media_image_retry_url_hint">If supported, the service can return a link to the original image. Retrying generates a new image and may incur another charge.</string>
 </resources>

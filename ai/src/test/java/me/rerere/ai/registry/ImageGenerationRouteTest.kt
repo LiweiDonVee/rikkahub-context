@@ -38,7 +38,8 @@ class ImageGenerationRouteTest {
 
     @Test
     fun providerMetadataSurvivesSelectionAndPersistence() = runBlocking {
-        val provider = OpenAIProvider(client("""
+        val provider =
+            OpenAIProvider(client("""
             {"data":[
               {"id":"relay-x","name":"Canvas","supported_endpoints":["/v1/images/generations"]},
               {"id":"relay-y","architecture":{"input_modalities":["text","image"],"output_modalities":["image"]}},
@@ -81,11 +82,13 @@ class ImageGenerationRouteTest {
         assertEquals(IMAGES, router.imageGenerationRoute())
         assertEquals(listOf(Modality.IMAGE), router.outputModalities)
         assertTrue(Modality.IMAGE in router.inputModalities)
-        val alias = parseOpenAIModel(Json.parseToJsonElement("""
+        val alias =
+            parseOpenAIModel(Json.parseToJsonElement("""
             {"id":"private-alias","supported_endpoint_types":["openai-image"]}
         """))
         assertEquals(IMAGES, alias?.imageGenerationRoute())
-        val excluded = parseOpenAIModel(Json.parseToJsonElement("""
+        val excluded =
+            parseOpenAIModel(Json.parseToJsonElement("""
             {"id":"gpt-image-1","input_modalities":[{"type":"image"}],"output_modalities":[{"type":"text"}]}
         """))
         assertNull(excluded?.imageGenerationRoute())
@@ -137,7 +140,13 @@ class ImageGenerationRouteTest {
 
     @Test
     fun legacyIdsAndExplicitOverrides() {
-        for (id in listOf("relay/GPT_IMAGE_1-mini", "dall-e-3", "doubao-seedream-5-0", "Qwen/Qwen-Image", "FLUX.1-dev")) {
+        for (id in listOf(
+            "relay/GPT_IMAGE_1-mini",
+            "dall-e-3",
+            "doubao-seedream-5-0",
+            "Qwen/Qwen-Image",
+            "FLUX.1-dev"
+        )) {
             assertEquals(id, IMAGES, Model(modelId = id).imageGenerationRoute())
         }
         assertEquals(CHAT, Model(modelId = "relay/nano-banana-pro").imageGenerationRoute())

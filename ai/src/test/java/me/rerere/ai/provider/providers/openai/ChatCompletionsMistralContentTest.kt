@@ -57,5 +57,4 @@ class ChatCompletionsMistralContentTest {
         val parsed = parseChatCompletionsContent(json.parseToJsonElement("\"Hi\""))
         assertEquals(ChatCompletionsContent("Hi", null), parsed)
     }
-
 }

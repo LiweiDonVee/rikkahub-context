@@ -47,6 +47,7 @@ class ConversationBranchIntegrationTest {
             repository.insertConversation(target)
             val newBranch = service.createConversationBranch(source.id, variant.id)
             assertEquals(listOf(question.id, variant.id), newBranch.currentMessages.map { it.id })
+            assertEquals("branch alternate", repository.getConversationById(source.id)!!.preview)
             val tree = repository.getConversationTree(source.id)
             assertEquals(2, tree.branches.size)
             assertEquals(4, tree.links.size)
@@ -75,6 +76,7 @@ class ConversationBranchIntegrationTest {
                 listOf(question.id, original.id, tail.id),
                 service.switchConversationBranch(source.id, previous.id).currentMessages.map { it.id }
             )
+            assertEquals("previousbranchsuffix", repository.getConversationById(source.id)!!.preview)
             assertEquals(
                 "new tail",
                 repository.getBranchConversation(
@@ -123,6 +125,7 @@ class ConversationBranchIntegrationTest {
             ))
             val live = checkNotNull(repository.getConversationById(source.id))
             assertEquals("Local title", live.title)
+            assertEquals("Local answer", live.preview)
             assertEquals(listOf("Archive question", "Local answer"), live.currentMessages.map { it.toText() })
             val added = repository.getConversationTree(source.id).branches.single { it.tipId == followup.id.toString() }
             assertEquals(

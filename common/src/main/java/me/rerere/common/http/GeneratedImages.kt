@@ -4,13 +4,14 @@ import com.squareup.moshi.JsonReader
 import com.squareup.moshi.JsonReader.Token
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.ResponseBody
+import okio.Buffer
 import okio.BufferedSource
 import okio.ByteString.Companion.encodeUtf8
 import okio.HashingSink
 import okio.blackholeSink
 import okio.buffer
-import okio.source
 import okio.sink
+import okio.source
 import java.io.File
 
 /** Files are created locally. A provider may supply an HTTP(S) URL, never a local path. */
@@ -66,8 +67,13 @@ fun ResponseBody.readGeneratedImages(directory: File): GeneratedImages = use {
         parser.readString(source, "text")
     }
     GeneratedImages(
-        images, parser.finishReason, parser.errorCode, parser.errorMessage,
-        parser.created, parser.totalTokens, parser.model,
+        images,
+        parser.finishReason,
+        parser.errorCode,
+        parser.errorMessage,
+        parser.created,
+        parser.totalTokens,
+        parser.model,
     )
 }
 
@@ -101,25 +107,46 @@ private class ImageEnvelope(private val directory: File) {
         var mime: String? = null
         var size: String? = null
         var skip = false
+        var rootMessage: String? = null
         reader.beginObject()
         while (reader.hasNext()) {
             val name = reader.nextName()
             when (name) {
                 "thought", "partial", "is_partial" -> if (reader.peek() == Token.BOOLEAN) {
                     if (reader.nextBoolean()) skip = true
-                } else reader.skipValue()
+                } else {
+                    reader.skipValue()
+                }
                 "type" -> if (reader.shortText() in NON_FINAL_TYPES) skip = true
                 "finishReason", "finish_reason" -> finishReason = reader.shortText()
                 "mimeType", "mime_type", "media_type", "output_format" -> mime = reader.shortText()
                 "size" -> size = reader.shortText()
                 "created" -> created = reader.shortText()?.toLongOrNull()
                 "model" -> model = reader.shortText()
-                "usage", "usageMetadata", "error" -> readMetadata(reader)
+                "usage", "usageMetadata" -> readMetadata(reader)
+                "error" -> if (reader.peek() ==
+                    Token.STRING) {
+                    errorMessage = reader.shortText()
+                } else {
+                    readMetadata(reader)
+                }
+                "code" -> if (field == "root") errorCode = reader.shortText() else reader.skipValue()
+                "message" -> if (field == "root" && reader.peek() == Token.STRING) {
+                    reader.stringSource().use { source ->
+                        if (source.request(4097)) {
+                            children += readString(source, name)
+                        } else {
+                            rootMessage = source.readUtf8()
+                        }
+                    }
+                } else {
+                    children += read(reader, name)
+                }
                 "images" -> {
                     val values = read(reader, name)
                     if (field == "message") attachments = values else children += values
                 }
-                "choices", "candidates", "message", "content", "parts", "output",
+                "choices", "candidates", "content", "parts", "output",
                 "predictions", "results", "artifacts", "text" -> children += read(reader, name)
                 "data", "result", "image", "image_url", "imageUrl", "inlineData", "inline_data",
                 "url", "b64_json", "base64", "image_base64", "base64_data", "bytesBase64Encoded" -> {
@@ -127,9 +154,12 @@ private class ImageEnvelope(private val directory: File) {
                         children += read(reader, name)
                     } else {
                         val values = read(reader, name)
-                        if (values.size > 1) children += values
-                        else values.firstOrNull()?.let { value ->
-                            if (value.file != null) inline = value else remote = value
+                        if (values.size > 1) {
+                            children += values
+                        } else {
+                            values.firstOrNull()?.let { value ->
+                                if (value.file != null) inline = value else remote = value
+                            }
                         }
                     }
                 }
@@ -138,6 +168,13 @@ private class ImageEnvelope(private val directory: File) {
         }
         reader.endObject()
         if (skip) return emptyList()
+        rootMessage?.let { message ->
+            if (errorCode != null && errorMessage == null) {
+                errorMessage = message
+            } else {
+                children += readString(Buffer().writeUtf8(message), "message")
+            }
+        }
         // A result may carry a URL and an inline copy. They describe a single image.
         (inline ?: remote)?.let { image ->
             children += image.copy(
@@ -154,7 +191,9 @@ private class ImageEnvelope(private val directory: File) {
         }
         return if (field == "root" && (mime != null || size != null)) {
             children.map { it.copy(mimeType = it.mimeType ?: mime, resolution = it.resolution ?: size) }
-        } else children
+        } else {
+            children
+        }
     }
 
     private fun readMetadata(reader: JsonReader) {
@@ -224,7 +263,8 @@ private fun File.digest(): String {
 }
 
 private val BASE64_SIGNATURES = listOf("iVBORw0K", "/9j/", "R0lGOD", "UklGR")
-private val NON_FINAL_TYPES = setOf("reasoning", "thinking", "input_image", "partial_image", "image_generation.partial_image")
+private val NON_FINAL_TYPES =
+    setOf("reasoning", "thinking", "input_image", "partial_image", "image_generation.partial_image")
 private val UTF8_BOM = okio.ByteString.of(0xef.toByte(), 0xbb.toByte(), 0xbf.toByte())
 
 private fun BufferedSource.prefix(): String {

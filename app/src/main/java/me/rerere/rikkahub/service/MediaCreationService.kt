@@ -20,10 +20,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import me.rerere.common.http.await
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.mergeCustomBody
+import me.rerere.common.http.ImageResponseException
+import me.rerere.common.http.await
 import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaGenerationOutput
 import me.rerere.mediagen.model.MediaGenerationStatus
@@ -32,12 +36,12 @@ import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.MediaGenerationManager
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.mediagen.provider.providers.MediaGenerationApiException
+import me.rerere.mediagen.provider.providers.newMediaCall
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.MEDIA_CREATION_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.MediaCreationFiles
-import me.rerere.rikkahub.data.remote.RemoteFileStore
 import me.rerere.rikkahub.data.model.MediaCreationAsset
 import me.rerere.rikkahub.data.model.MediaCreationModelSelection
 import me.rerere.rikkahub.data.model.MediaCreationOutput
@@ -48,6 +52,7 @@ import me.rerere.rikkahub.data.model.buildMediaGenerationRequest
 import me.rerere.rikkahub.data.model.deriveMediaCreationTitle
 import me.rerere.rikkahub.data.model.mediaModelCatalog
 import me.rerere.rikkahub.data.model.supportedBy
+import me.rerere.rikkahub.data.remote.RemoteFileStore
 import me.rerere.rikkahub.data.repository.MediaCreationRepository
 import me.rerere.rikkahub.utils.sendNotification
 import okhttp3.Headers.Companion.toHeaders
@@ -143,10 +148,10 @@ class MediaCreationService(
     /**
      * 重新执行失败或已取消的记录。服务端还有任务时接着查询，否则重新提交。
      */
-    suspend fun retry(recordId: Uuid) = inAppScope {
+    suspend fun retry(recordId: Uuid, requestUrl: Boolean = false) = inAppScope {
         val sessionId = repository.getRecord(recordId)?.sessionId ?: return@inAppScope
         // 和 submit 一样先登记任务，再把记录改成进行中
-        val job = register(recordId, sessionId) ?: return@inAppScope
+        val job = register(recordId, sessionId, requestUrl) ?: return@inAppScope
         var started = false
         try {
             val record = repository.updateRecord(recordId) { record ->
@@ -154,7 +159,12 @@ class MediaCreationService(
                     record
                 } else {
                     record.copy(
-                        status = if (record.taskId != null) MediaCreationStatus.RUNNING else MediaCreationStatus.PREPARING,
+                        status = if (record.taskId !=
+                            null) {
+                            MediaCreationStatus.RUNNING
+                        } else {
+                            MediaCreationStatus.PREPARING
+                        },
                         error = null,
                         outputs = emptyList(),
                     )
@@ -229,11 +239,11 @@ class MediaCreationService(
     }
 
     // 记录已有任务在跑时返回 null
-    private fun register(recordId: Uuid, sessionId: Uuid): Job? {
+    private fun register(recordId: Uuid, sessionId: Uuid, requestUrl: Boolean = false): Job? {
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             val foreground = MediaCreationForegroundService.acquire(context, recordId, sessionId)
             try {
-                run(recordId)
+                run(recordId, requestUrl)
             } finally {
                 jobs.remove(recordId, coroutineContext.job)
                 if (foreground) MediaCreationForegroundService.release(context, recordId)
@@ -246,9 +256,9 @@ class MediaCreationService(
         return job
     }
 
-    private suspend fun run(recordId: Uuid) {
+    private suspend fun run(recordId: Uuid, requestUrl: Boolean) {
         try {
-            generate(recordId)
+            generate(recordId, requestUrl)
         } catch (e: Throwable) {
             // 被取消时记录的状态由取消方负责
             currentCoroutineContext().ensureActive()
@@ -260,11 +270,11 @@ class MediaCreationService(
         repository.getRecord(recordId)?.let(::notifyFinished)
     }
 
-    private suspend fun generate(recordId: Uuid) {
+    private suspend fun generate(recordId: Uuid, requestUrl: Boolean) {
         val record = repository.getRecord(recordId) ?: return
         val incoming = incomingDirectory(record)
         try {
-            generate(record, incoming)
+            generate(record, incoming, requestUrl)
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { incoming.deleteRecursively() }
         }
@@ -273,7 +283,7 @@ class MediaCreationService(
     private fun incomingDirectory(record: MediaCreationRecord) =
         File(repository.recordDir(record.sessionId, record.id), ".incoming")
 
-    private suspend fun generate(record: MediaCreationRecord, incoming: File) {
+    private suspend fun generate(record: MediaCreationRecord, incoming: File, requestUrl: Boolean) {
         val selection = settingsStore.awaitLoaded().mediaModelCatalog().resolve(record)
             ?: error(context.getString(R.string.media_model_unavailable))
         val setting = when (selection) {
@@ -285,7 +295,7 @@ class MediaCreationService(
         val task = if (record.taskId != null) {
             awaitTask(requireNotNull(setting), model, record.id, record.taskId, since = record.updateAt)
         } else {
-            val created = create(selection, setting, record, incoming)
+            val created = create(selection, setting, record, incoming, requestUrl)
             if (created.isTerminal) {
                 created
             } else {
@@ -322,14 +332,18 @@ class MediaCreationService(
                     error = context.getString(
                         if (record.kind == MediaKind.IMAGE && task.outputs.isNotEmpty()) {
                             R.string.media_creation_error_invalid_image
-                        } else R.string.media_creation_error_no_output
+                        } else {
+                            R.string.media_creation_error_no_output
+                        }
                     ),
                 )
             } else {
                 val missing = task.outputs.size - outputs.size
                 val warning = if (record.kind == MediaKind.IMAGE && missing > 0) {
                     context.getString(R.string.media_creation_images_partial, outputs.size, missing)
-                } else null
+                } else {
+                    null
+                }
                 it.copy(status = MediaCreationStatus.SUCCEEDED, outputs = outputs, error = warning)
             }
         }
@@ -340,6 +354,7 @@ class MediaCreationService(
         setting: MediaGenerationProviderSetting?,
         record: MediaCreationRecord,
         incoming: File,
+        requestUrl: Boolean,
     ): MediaGenerationTask {
         val capabilities = selection.capabilities
         val inputUrls = if (capabilities.requiresRemoteInputs && record.inputs.isNotEmpty()) {
@@ -352,15 +367,36 @@ class MediaCreationService(
         repository.updateRecord(record.id) { it.copy(status = MediaCreationStatus.RUNNING) }
         val request = buildMediaGenerationRequest(record.prompt, record.params, record.inputs, inputUrls, capabilities)
             .copy(imageDirectory = incoming.takeIf { record.kind == MediaKind.IMAGE })
+        // Apply only to this explicit retry. The draft and the shared chat model keep their defaults.
+        if (requestUrl) check(selection.canRequestImageUrl) { context.getString(R.string.media_model_unavailable) }
         if (selection is MediaCreationModelSelection.Unified && setting == null) {
-            return providerManager.createUnifiedImage(
-                selection.provider, selection.original, selection.route, request,
-            )
+            val model = if (requestUrl) {
+                selection.original.copy(
+                    customBodies = selection.original.customBodies.filterNot { it.key == "response_format" } +
+                        CustomBody("response_format", JsonPrimitive("url")),
+                )
+            } else {
+                selection.original
+            }
+            return providerManager.createUnifiedImage(selection.provider, model, selection.route, request)
         }
         val configured = if (selection is MediaCreationModelSelection.Unified) {
             request.copy(extraParameters = request.extraParameters.mergeCustomBody(selection.original.customBodies))
-        } else request
-        return manager.create(requireNotNull(setting), selection.model, configured).getOrThrow()
+        } else if (requestUrl) {
+            request.copy(
+                extraParameters = JsonObject(request.extraParameters + ("response_format" to JsonPrimitive("url")))
+            )
+        } else {
+            request
+        }
+        requireNotNull(setting)
+        return try {
+            manager.create(setting, selection.model, configured).getOrThrow()
+        } catch (e: ImageResponseException) {
+            val secrets = listOf(record.prompt, setting.apiKey) + setting.customHeaders.map { it.value }
+            val failure = e.imageGenerationError(secrets)
+            throw java.io.IOException(listOfNotNull(failure.code, failure.message).joinToString("："), e)
+        }
     }
 
     /**
@@ -527,7 +563,7 @@ class MediaCreationService(
 
     private suspend fun downloadOnce(request: Request, target: File) {
         val partial = File(target.parentFile, target.name + MediaCreationFiles.PARTIAL_SUFFIX)
-        val call = okHttpClient.newCall(request)
+        val call = okHttpClient.newMediaCall(request)
         try {
             coroutineScope {
                 // 断流时线程卡在 read() 里，走不到 ensureActive()：取消时关掉连接，让 read() 立刻抛出来
@@ -539,9 +575,12 @@ class MediaCreationService(
                     }
                 }
                 call.await().use { response ->
-                    if (!response.isSuccessful) throw DownloadException(
-                        response.code, context.getString(R.string.media_creation_error_download_failed, response.code),
-                    )
+                    if (!response.isSuccessful) {
+                        throw DownloadException(
+                            response.code,
+                            context.getString(R.string.media_creation_error_download_failed, response.code),
+                        )
+                    }
                     response.body.byteStream().use { input ->
                         partial.outputStream().use { output ->
                             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)

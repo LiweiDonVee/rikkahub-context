@@ -36,6 +36,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -201,7 +203,7 @@ internal fun MediaCreationRecordItem(
                             Text(stringResource(R.string.media_creation_page_file_missing))
                         }
 
-                        else -> RecordFailure(record)
+                        else -> RecordFailure(record, vm)
                     }
                     RecordActions(node, vm, output, file, available)
                 }
@@ -427,8 +429,12 @@ private fun RecordProgress(record: MediaCreationRecord) {
 
 private fun elapsedSeconds(since: Instant): Long = Duration.between(since, Instant.now()).seconds.coerceAtLeast(0)
 
+private fun mayRetryByUrl(error: String): Boolean =
+    error.startsWith("HTTP 502") || error.startsWith("HTTP 200 / provider 502") ||
+        error.contains("too large", ignoreCase = true) || error.contains("过大")
+
 @Composable
-private fun RecordFailure(record: MediaCreationRecord) {
+private fun RecordFailure(record: MediaCreationRecord, vm: MediaCreationVM) {
     val cancelled = record.status == MediaCreationStatus.CANCELLED
     Surface(
         color = if (cancelled) {
@@ -444,16 +450,30 @@ private fun RecordFailure(record: MediaCreationRecord) {
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        SelectionContainer {
-            Text(
-                text = when {
-                    !cancelled -> record.error ?: record.status.label
-                    record.taskId != null -> stringResource(R.string.media_creation_page_cancelled_task_running)
-                    else -> record.status.label
-                },
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(12.dp),
-            )
+        Column(Modifier.padding(12.dp)) {
+            SelectionContainer {
+                Text(
+                    text = when {
+                        !cancelled -> record.error ?: record.status.label
+                        record.taskId != null -> stringResource(R.string.media_creation_page_cancelled_task_running)
+                        else -> record.status.label
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (!cancelled && record.taskId == null && record.error?.let(::mayRetryByUrl) == true) {
+                val catalog by vm.catalog.collectAsStateWithLifecycle()
+                if (catalog?.resolve(record)?.canRequestImageUrl == true) {
+                    Text(
+                        stringResource(R.string.media_image_retry_url_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    TextButton(onClick = { vm.retry(record, requestUrl = true) }) {
+                        Text(stringResource(R.string.media_image_retry_url))
+                    }
+                }
+            }
         }
     }
 }

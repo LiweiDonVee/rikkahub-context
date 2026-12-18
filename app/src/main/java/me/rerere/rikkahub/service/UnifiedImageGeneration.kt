@@ -4,12 +4,9 @@ import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.CustomBody
@@ -24,6 +21,7 @@ import me.rerere.ai.registry.ImageGenerationRoute
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.encodeBase64
+import me.rerere.common.http.ImageResponseException
 import me.rerere.mediagen.model.MediaGenerationError
 import me.rerere.mediagen.model.MediaGenerationInput
 import me.rerere.mediagen.model.MediaGenerationRequest
@@ -103,7 +101,10 @@ internal suspend fun ProviderManager.createUnifiedImage(
             ImageGenerationRoute.CHAT -> {
                 // Use only the selected protocol, without changing the user's chat settings.
                 val setting = when (provider) {
-                    is ProviderSetting.OpenAI -> provider.copy(baseUrl = provider.baseUrl.trimEnd('/'), useResponseApi = false)
+                    is ProviderSetting.OpenAI -> provider.copy(
+                        baseUrl = provider.baseUrl.trimEnd('/'),
+                        useResponseApi = false
+                    )
                     is ProviderSetting.Google -> provider.copy(useInteractionsApi = false)
                     else -> error("Unsupported chat image provider")
                 }
@@ -143,7 +144,9 @@ internal suspend fun ProviderManager.createUnifiedImage(
             code = error.code?.redact(sensitive)?.take(48),
             message = error.message.redact(sensitive).take(240),
         ))
-    } else media
+    } else {
+        media
+    }
 }
 
 private fun Model.imageModalities() = (outputModalities + Modality.IMAGE).distinct()
@@ -176,32 +179,40 @@ private fun String.redact(secrets: List<String>): String {
     secrets.filter(String::isNotBlank).sortedByDescending { it.length }.forEach {
         text = text.replace(it, "[redacted]")
     }
-    return text.replace(Regex("""(?i)(?:https?://|data:|sk-|AIza|bearer\s+|(?:api[_-]?key|token|password)\s*[:=]\s*)\S+"""), "[redacted]")
+    return text.replace(
+        Regex("""(?i)(?:https?://|data:|sk-|AIza|bearer\s+|(?:api[_-]?key|token|password)\s*[:=]\s*)\S+"""),
+        "[redacted]"
+    )
         .replace(Regex("""\s+"""), " ").trim()
 }
 
 /** Adapter exceptions can contain a full response. Never forward arbitrary bodies or exception text. */
 internal fun Exception.imageGenerationError(secrets: List<String>): MediaGenerationError {
-    val raw = message.orEmpty()
-    val match = Regex("""^Failed to [^:]+: (\d{3})\b""").find(raw)
-    val http = match?.groupValues?.get(1)?.let { "HTTP $it" }
-    val error = if (match != null && raw.length <= 65536) {
-        val root = runCatching { Json.parseToJsonElement(raw.substring(match.range.last + 1)) as? JsonObject }.getOrNull()
-        root?.get("error") as? JsonObject
-    } else {
-        null
-    }
-    fun field(name: String): String? {
-        return (error?.get(name) as? JsonPrimitive)?.contentOrNull?.redact(secrets)?.takeIf { it.isNotEmpty() }
-    }
-    val code = (field("code") ?: field("status"))?.take(48)
-    val reason = field("message")?.take(240) ?: when {
-        http != null -> "The provider rejected the image request"
-        this is java.io.IOException -> "Image request failed (${javaClass.simpleName})"
-        else -> "Could not process the image request or response (${javaClass.simpleName})"
+    if (this is ImageResponseException) {
+        val http = "HTTP $httpStatus"
+        if (readFailed) {
+            return MediaGenerationError(
+                code = "$http / read/decode",
+                message = "Could not read or decode the image service response",
+            )
+        }
+        val detail = providerCode?.redact(secrets)?.takeIf { it.isNotBlank() }
+        val source = if (httpStatus in 200..299) {
+            "$http / provider" + (detail?.let { " $it" } ?: "")
+        } else {
+            listOfNotNull(http, detail).joinToString(" / ")
+        }
+        return MediaGenerationError(
+            code = source.take(48),
+            message = providerMessage?.redact(secrets)?.take(240)?.takeIf { it.isNotBlank() }
+                ?: "The image service returned an error",
+        )
     }
     return MediaGenerationError(
-        code = listOfNotNull(http, code).joinToString(" / ").ifEmpty { null },
-        message = reason,
+        message = if (this is java.io.IOException) {
+            "Image request failed (${javaClass.simpleName})"
+        } else {
+            "Could not process the image request or response (${javaClass.simpleName})"
+        },
     )
 }

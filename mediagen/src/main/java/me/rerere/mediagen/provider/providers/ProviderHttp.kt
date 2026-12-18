@@ -11,6 +11,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import me.rerere.common.http.await
+import me.rerere.mediagen.provider.MediaGenerationProviderSetting
+import okhttp3.Call
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -30,10 +32,50 @@ internal fun bearerRequest(url: String, apiKey: String, customHeaders: Headers? 
         header("Authorization", "Bearer $apiKey")
     }
 
+// 自定义请求头最后套上，同名时覆盖适配器内置的请求头
+internal fun Request.withCustomHeaders(setting: MediaGenerationProviderSetting): Request {
+    val headers = setting.customHeaders.filter { it.name.isNotBlank() }
+    if (headers.isEmpty()) return this
+    return newBuilder().apply {
+        headers.forEach { header(it.name, it.value) }
+    }.build()
+}
+
+// OkHttp removes Authorization on cross-origin redirects but forwards arbitrary
+// API keys. Strip caller-supplied headers before each off-origin network exchange.
+fun OkHttpClient.newMediaCall(request: Request): Call {
+    if (request.headers.size == 0 || !followRedirects) return newCall(request)
+    val origin = request.url
+    val client = newBuilder().apply {
+        networkInterceptors().add(0) { chain ->
+            val next = chain.request()
+            val url = next.url
+            if (url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port) {
+                chain.proceed(next)
+            } else {
+                val stripped = next.newBuilder()
+                for (name in request.headers.names()) {
+                    if (name.equals("Host", ignoreCase = true)) {
+                        stripped.header("Host", url.toUri().rawAuthority.substringAfterLast('@'))
+                    } else {
+                        stripped.removeHeader(name)
+                    }
+                }
+                chain.proceed(stripped.build())
+            }
+        }
+    }.build()
+    return client.newCall(request)
+}
+
 // 响应体在 IO 线程读取，调用方可以直接从主线程协程发起请求
-internal suspend fun OkHttpClient.executeJson(request: Request, provider: String): JsonObject =
+internal suspend fun OkHttpClient.executeJson(
+    request: Request,
+    setting: MediaGenerationProviderSetting,
+    provider: String,
+): JsonObject =
     withContext(Dispatchers.IO) {
-        newCall(request).await().use { response ->
+        newMediaCall(request.withCustomHeaders(setting)).await().use { response ->
             val text = response.body.string()
             val body = runCatching { mediaGenerationJson.parseToJsonElement(text).jsonObject }
                 .getOrElse { JsonObject(emptyMap()) }

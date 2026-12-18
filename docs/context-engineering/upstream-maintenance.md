@@ -1,6 +1,6 @@
 # 维护与上游同步
 
-公开 Fork：[LiweiDonVee/rikkahub-context](https://github.com/LiweiDonVee/rikkahub-context)。维护分支为 `main`；上游为 [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub)，当前已合并的上游稳定版为 `3.3.2`（`892854d38aba6ded4df3416869ad62a5516342fa`）。
+公开 Fork：[LiweiDonVee/rikkahub-context](https://github.com/LiweiDonVee/rikkahub-context)。维护分支为 `main`；上游为 [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub)，当前已合并的上游稳定版为 `3.4.0`，另合入主分支至 `52c54de5ddcb763e9ce342482d4084d549ff7249`。
 
 ## 同步
 
@@ -23,6 +23,7 @@ git merge upstream/master
 - `ConversationSession`：所有加载中会话的写入仍经过 Session/ChatService。
 - 原生预填充：保持 `presetMessages → newConversation → updateCurrentMessages`、ID/时间和字面内容；只为本地文件建立独立会话所有权。
 - Room schema 35 同时接收旧 Fork 33 和上游 33/34。保留请求归档，添加分支表和上游消息索引、工作区挂载字段。
+- 本地 schema 36 新增角色扮演头。37 将上游 3.4.0 的会话摘要接入当前分支。上游 schema 35 自带摘要，恢复时需补齐本项目的请求与分支表。
 - 附件：可见内容、原件、工具记录和回复归档的引用参与生命周期。
 
 同步后优先复验确认字节、历史工具不执行、当前授权、并行工具结果、预填充初始化、分支和附件归属、DeepSeek 重复导入与 Room 迁移。

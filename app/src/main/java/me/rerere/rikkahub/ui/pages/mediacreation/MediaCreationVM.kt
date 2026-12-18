@@ -48,7 +48,6 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.MediaCreationFiles
-import me.rerere.rikkahub.data.remote.RemoteFileStore
 import me.rerere.rikkahub.data.model.MediaCreationAsset
 import me.rerere.rikkahub.data.model.MediaCreationAssetType
 import me.rerere.rikkahub.data.model.MediaCreationDraft
@@ -67,6 +66,7 @@ import me.rerere.rikkahub.data.model.mediaModelCatalog
 import me.rerere.rikkahub.data.model.supportedBy
 import me.rerere.rikkahub.data.model.withMediaModel
 import me.rerere.rikkahub.data.model.withRequired
+import me.rerere.rikkahub.data.remote.RemoteFileStore
 import me.rerere.rikkahub.data.repository.MediaCreationRepository
 import me.rerere.rikkahub.service.MediaCreationService
 import me.rerere.rikkahub.service.MediaCreationSubmission
@@ -261,8 +261,11 @@ class MediaCreationVM(
                         ?.models?.firstOrNull { it.kind == MediaKind.IMAGE && it.modelId == model.modelId }
                         ?.let { latest.find(it.id) }
                 }
-                if (target != null) select(target)
-                else _events.send(MediaCreationEvent.Error(context.getString(R.string.media_model_unavailable)))
+                if (target != null) {
+                    select(target)
+                } else {
+                    _events.send(MediaCreationEvent.Error(context.getString(R.string.media_model_unavailable)))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -548,8 +551,8 @@ class MediaCreationVM(
         promptState.setTextAndPlaceCursorAtEnd(record.prompt)
     }
 
-    fun retry(record: MediaCreationRecord) {
-        viewModelScope.launch { service.retry(record.id) }
+    fun retry(record: MediaCreationRecord, requestUrl: Boolean = false) {
+        viewModelScope.launch { service.retry(record.id, requestUrl) }
     }
 
     fun cancel(record: MediaCreationRecord) {
@@ -622,7 +625,11 @@ class MediaCreationVM(
         viewModelScope.launch {
             val records = service.deleteNodes(sessionId, nodeIds)
             // 草稿可能正引用着这些记录的文件，也可能正在修改其中某一项
-            val recordDirs = records.map { repository.relativePath(repository.recordDir(sessionId, it)) + File.separator }
+            val recordDirs = records.map {
+                repository.relativePath(
+                    repository.recordDir(sessionId, it)
+                ) + File.separator
+            }
             updateDraft { draft ->
                 draft.copy(
                     assets = draft.assets.filterNot { asset -> recordDirs.any { asset.path.startsWith(it) } },

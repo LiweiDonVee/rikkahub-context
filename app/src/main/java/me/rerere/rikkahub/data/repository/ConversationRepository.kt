@@ -36,6 +36,8 @@ import me.rerere.rikkahub.data.model.ContextInsertionPosition
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.computePreview
+import me.rerere.rikkahub.data.model.conversationPreview
 import me.rerere.rikkahub.data.model.insertContextNodes
 import me.rerere.rikkahub.data.tavern.TavernChatArchive
 import me.rerere.rikkahub.data.tavern.TavernProjectRequests
@@ -105,6 +107,24 @@ class ConversationRepository(
             enablePlaceholders = false
         ),
         pagingSourceFactory = { conversationDAO.getConversationsOfAssistantPaging(assistantId.toString()) }
+    ).flow.map { pagingData ->
+        pagingData.map { entity ->
+            conversationSummaryToConversation(entity)
+        }
+    }
+
+    /** 不分助手、不分文件夹的全部会话，IM 模式的会话列表用 */
+    fun getAllConversationsPaging(
+        sortOrder: ConversationSortOrder = ConversationSortOrder.UPDATE_TIME,
+    ): Flow<PagingData<Conversation>> = Pager(
+        config = PagingConfig(
+            pageSize = PAGE_SIZE,
+            initialLoadSize = INITIAL_LOAD_SIZE,
+            enablePlaceholders = false
+        ),
+        pagingSourceFactory = {
+            conversationDAO.getAllPaging(sortByCreateTime = sortOrder == ConversationSortOrder.CREATE_TIME)
+        }
     ).flow.map { pagingData ->
         pagingData.map { entity ->
             conversationSummaryToConversation(entity)
@@ -382,6 +402,7 @@ class ConversationRepository(
             insertConversation(conversation)
             branchDAO.insertLinks(tree.links)
             branchDAO.insertBranches(tree.branches)
+            tree.branches.firstOrNull { it.active }?.let { updateImportedPreview(conversation, tree.links, it.tipId) }
             requests?.insert(database.contextRequestDao(), conversation.id)
         }
     }
@@ -517,7 +538,7 @@ class ConversationRepository(
             branchDAO.update(previous.copy(active = false))
             branchDAO.insertBranches(listOf(ConversationBranchEntity(Uuid.random().toString(), id, selectedTip.id, true)))
             conversationDAO.updateChatSuggestions(id, "[]")
-            checkNotNull(getConversationById(conversationId))
+            refreshBranchPreview(conversationId)
         }
 
     suspend fun switchConversationBranch(conversationId: Uuid, branchId: String): Conversation =
@@ -530,8 +551,29 @@ class ConversationRepository(
                 branchDAO.update(selected.copy(active = true))
                 conversationDAO.updateChatSuggestions(id, "[]")
             }
-            checkNotNull(getConversationById(conversationId))
+            refreshBranchPreview(conversationId)
         }
+
+    // Imports already contain every version. Avoid reading and decoding a whole deep tree again.
+    private suspend fun updateImportedPreview(
+        conversation: Conversation,
+        links: List<ConversationPathEntity>,
+        tipId: String?,
+    ) {
+        val byId = links.associateBy { it.id }
+        val nodes = conversation.messageNodes.associateBy { it.id.toString() }
+        val messages = generateSequence(byId[tipId]) { byId[it.parentId] }.take(links.size).mapNotNull { link ->
+            nodes[link.nodeId]?.messages?.find { it.id.toString() == link.messageId }
+        }
+        conversationDAO.updatePreview(conversation.id.toString(), conversationPreview(messages).replaceLoneSurrogates())
+    }
+
+    private suspend fun refreshBranchPreview(conversationId: Uuid): Conversation {
+        val conversation = checkNotNull(getConversationById(conversationId))
+        val preview = conversation.computePreview().replaceLoneSurrogates()
+        if (preview != conversation.preview) conversationDAO.updatePreview(conversationId.toString(), preview)
+        return conversation.copy(preview = preview)
+    }
 
     suspend fun getBranchConversation(conversationId: Uuid, branchId: String): Conversation? =
         database.withTransaction {
@@ -634,6 +676,7 @@ class ConversationRepository(
                 seedBranch(id, oldPath)
             }
         }
+        if (existing == null) newBranches.firstOrNull { it.active }?.let { updateImportedPreview(conversation, sourceLinks, it.tipId) }
         messageFtsManager.appendNodes(id, newNodes)
         true
     }
@@ -765,6 +808,7 @@ class ConversationRepository(
             workspaceCwd = conversation.workspaceCwd.orEmpty().replaceLoneSurrogates(),
             folderId = conversation.folderId?.toString() ?: "",
             config = conversation.config?.let { encodeSqliteJson(it) }.orEmpty(),
+            preview = conversation.computePreview().replaceLoneSurrogates(),
             tavernHeader = conversation.tavernHeader?.let { encodeSqliteJson(it) },
         )
     }
@@ -788,6 +832,7 @@ class ConversationRepository(
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
             config = conversationEntity.config.ifEmpty { null }?.let { decodeSqliteJson<ConversationConfig>(it) },
+            preview = conversationEntity.preview,
             tavernHeader = conversationEntity.tavernHeader?.let { decodeSqliteJson(it) },
         )
     }
@@ -860,6 +905,7 @@ class ConversationRepository(
             createAt = Instant.ofEpochMilli(entity.createAt),
             updateAt = Instant.ofEpochMilli(entity.updateAt),
             messageNodes = emptyList(),
+            preview = entity.preview,
             folderId = entity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
         )
     }
@@ -948,6 +994,7 @@ data class LightConversationEntity(
     val createAt: Long,
     val updateAt: Long,
     val folderId: String = "",
+    val preview: String = "",
 )
 
 data class ConversationPageResult(

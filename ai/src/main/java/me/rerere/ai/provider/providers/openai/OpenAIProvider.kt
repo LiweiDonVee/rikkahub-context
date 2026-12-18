@@ -362,7 +362,9 @@ class OpenAIProvider(
                     data = inline.substringAfter("base64,"),
                     mimeType = if (inline.startsWith("data:image/")) {
                         inline.substringAfter("data:").substringBefore(';')
-                    } else format.removePrefix("image/").toImageMimeType(),
+                    } else {
+                        format.removePrefix("image/").toImageMimeType()
+                    },
                 )
             } else {
                 downloadImageAsBase64(url ?: error("No b64_json or url in image response"))

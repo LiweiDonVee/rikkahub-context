@@ -435,7 +435,6 @@ class ContextWorkbenchUiTest {
     }
     @Test fun nativeRoleplayOpeningsEditorCancelsAndSavesWithoutDispatch() = runBlocking {
         val initial = settings.awaitLoaded()
-        val context = instrumentation.targetContext
         val profile = TavernProfileCodec.updateCard(
             TavernProfileCodec.newCard("Opening editor fixture"),
             mapOf(
@@ -465,11 +464,17 @@ class ContextWorkbenchUiTest {
                 it.copy(assistants = it.assistants + assistant, assistantId = assistant.id, providers = it.providers + provider)
             }
             fun current() = settings.settingsFlow.value.assistants.first { it.id == assistant.id }
-            val openings = context.getString(R.string.assistant_roleplay_openings)
-            val cancel = context.getString(R.string.cancel)
             val failure = "tavern-roleplay-settings-failure.png"
             try {
                 show { AssistantRoleplayPage(assistant.id.toString()) }
+                lateinit var openings: String
+                lateinit var cancel: String
+                lateinit var save: String
+                scenario!!.onActivity { activity ->
+                    openings = activity.getString(R.string.assistant_roleplay_openings)
+                    cancel = activity.getString(R.string.cancel)
+                    save = activity.getString(R.string.assistant_page_save)
+                }
                 click(openings)
                 setText("Opening fixture default", "Discarded opening edit")
                 click(cancel)
@@ -478,7 +483,7 @@ class ContextWorkbenchUiTest {
 
                 click(openings)
                 setText("Opening fixture default", "Saved opening edit")
-                click(context.getString(R.string.assistant_page_save))
+                click(save)
                 waitFor(failureScreenshot = failure) {
                     findText(cancel) == null && findText("Saved opening edit", substring = true) != null
                 }
@@ -714,7 +719,7 @@ class ContextWorkbenchUiTest {
                 service.initializeConversation(conversationId)
                 scenario = ActivityScenario.launch(conversationIntent(activityContext, conversationId.toString()))
                 waitFor { findText("GREETING-PRIMARY User") != null }
-                click("Next")
+                click(activityContext.getString(R.string.chat_message_next_branch))
                 waitFor { findText("GREETING-ALT-ONE User") != null }
                 assertTrue(server.bodies.isEmpty())
 

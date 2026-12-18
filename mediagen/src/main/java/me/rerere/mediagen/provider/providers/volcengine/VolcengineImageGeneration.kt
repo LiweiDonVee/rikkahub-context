@@ -46,12 +46,14 @@ internal class VolcengineImageGeneration(
         // 本地图片要读出来编码成 data URI
         val body = withContext(Dispatchers.IO) { buildBody(model, request) }
         val httpRequest = bearerRequest(
-            "${setting.baseUrl.trimEnd('/')}/images/generations", setting.apiKey, setting.requestHeaders,
+            "${setting.baseUrl.trimEnd('/')}/images/generations",
+            setting.apiKey,
+            setting.requestHeaders,
         )
             .postJson(body)
             .build()
-        return request.imageDirectory?.let { client.executeImages(httpRequest, id, model.modelId, it) }
-            ?: parseTask(client.executeJson(httpRequest, id), model.modelId)
+        return request.imageDirectory?.let { client.executeImages(httpRequest, setting, id, model.modelId, it) }
+            ?: parseTask(client.executeJson(httpRequest, setting, id), model.modelId)
     }
 
     internal fun buildBody(

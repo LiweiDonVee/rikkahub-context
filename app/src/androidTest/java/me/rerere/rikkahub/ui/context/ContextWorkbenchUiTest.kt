@@ -4124,20 +4124,41 @@ class ContextWorkbenchUiTest {
     }
 
     @Test fun rawRequestWorkbenchPreviewInsertReopenEditSendAndReuseArchive() = runBlocking {
+        runRawWorkbenchReplay(admissionRetry = false)
+    }
+
+    @Test fun reviewedRawBodySurvivesOpenRouterAdmissionRetry() = runBlocking {
+        runRawWorkbenchReplay(admissionRetry = true)
+    }
+
+    private suspend fun runRawWorkbenchReplay(admissionRetry: Boolean) {
         check(android.os.Build.MODEL.startsWith("sdk"))
         val original = settings.awaitLoaded()
         val repo = GlobalContext.get().get<ConversationRepository>()
         val reply = "Synthetic receipt"
         val response = """{"id":"resp_raw","model":"raw-replay","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"$reply","annotations":[]}]}]}"""
-        LoopbackProvider(response).use { server ->
+        val stream = responseTextDelta(reply) + responseCompleted(reply, "raw-replay")
+        var attempts = 0
+        lateinit var wire: LoopbackProvider
+        wire = LoopbackProvider(response, stream = admissionRetry, nextResponse = {
+            if (admissionRetry && attempts++ == 0) {
+                wire.responseCode = 429
+                """{"error":{"message":"PRIVATE_RETRY_FIXTURE","code":429,"metadata":{"limit_source":"openrouter_admission_control"}}}"""
+            } else {
+                wire.responseCode = 200
+                if (admissionRetry) stream else response
+            }
+        })
+        wire.use { server ->
             val model = Model(modelId = "raw-replay", abilities = listOf(ModelAbility.TOOL))
             val provider = ProviderSetting.OpenAI(name = "Local Responses", baseUrl = server.baseUrl,
                 apiKey = "fixture", useResponseApi = true, models = listOf(model))
             val owner = Assistant(name = "Desk", chatModelId = model.id, systemPrompt = "Base instruction",
-                streamOutput = false, localTools = emptyList())
+                streamOutput = admissionRetry, localTools = emptyList())
             extraAssistants += owner.id
             settings.update { it.copy(providers = it.providers + provider, assistants = it.assistants + owner,
-                assistantId = owner.id, chatModelId = model.id, enableAutoTitle = false, enableSuggestion = false, enableAutoCompress = false) }
+                assistantId = owner.id, chatModelId = model.id, networkSetting = it.networkSetting.copy(enableAutoRetry = true),
+                enableAutoTitle = false, enableSuggestion = false, enableAutoCompress = false) }
             try {
                 val head = UIMessage.user("Compare the colors")
                 val chat = extraConversation("Color notebook", owner.id, listOf(head, UIMessage.assistant("Unselected sibling")))
@@ -4253,11 +4274,19 @@ class ContextWorkbenchUiTest {
                 val actual = checkNotNull(withContext(Dispatchers.IO) { server.bodies.poll(15, TimeUnit.SECONDS) })
                 assertEquals("POST /v1/responses HTTP/1.1", server.requestLines.poll())
                 assertEquals(replacement, actual)
+                if (admissionRetry) {
+                    val second = withContext(Dispatchers.IO) { server.bodies.poll(15, TimeUnit.SECONDS) }
+                    assertTrue("Retry must keep the approved JSON", second == actual)
+                    assertEquals("POST /v1/responses HTTP/1.1", server.requestLines.poll())
+                }
                 waitFor { findText(reply, substring = true) != null }
                 withTimeout(12_000) { service.getGenerationJobStateFlow(chat.id).first { it == null } }
-                val record = store.observe(chat.id).first().single()
-                assertTrue(record.rawEdited)
-                assertEquals(actual, store.body(record.id))
+                val records = store.observe(chat.id).first()
+                assertEquals(if (admissionRetry) listOf(200, 429) else listOf(200), records.map { it.responseCode }.sortedBy { it })
+                for (record in records) {
+                    assertTrue(record.rawEdited)
+                    assertEquals(actual, store.body(record.id))
+                }
                 val final = repo.getBranchConversation(chat.id, active)!!.messageNodes
                 openMessageMenu(reply)
                 click("上下文工作台 / Inspector")
@@ -4278,7 +4307,7 @@ class ContextWorkbenchUiTest {
                 scenario?.close()
                 scenario = null
                 settings.update { it.copy(providers = it.providers.filterNot { p -> p.id == provider.id },
-                    assistantId = original.assistantId, chatModelId = original.chatModelId,
+                    assistantId = original.assistantId, chatModelId = original.chatModelId, networkSetting = original.networkSetting,
                     enableAutoTitle = original.enableAutoTitle, enableSuggestion = original.enableSuggestion, enableAutoCompress = original.enableAutoCompress) }
             }
         }

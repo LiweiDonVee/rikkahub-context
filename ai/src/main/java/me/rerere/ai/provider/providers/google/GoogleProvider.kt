@@ -62,7 +62,7 @@ import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
-import me.rerere.ai.util.providerFailure
+import me.rerere.ai.util.sseFailure
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.removeElements
@@ -300,7 +300,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                close(providerFailure(response, t))
+                close(sseFailure(t, response))
             }
 
             override fun onClosed(eventSource: EventSource) {

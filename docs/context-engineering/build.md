@@ -7,7 +7,7 @@
 | JDK | 已验证 Android Studio JBR 25；Java/Kotlin 目标为 17 |
 | Gradle | 仓库 Wrapper 9.6.0 |
 | Android SDK | platforms 37.0 / 37.2，Build Tools 37.0.0 |
-| Web UI | Node.js 22 与 pnpm 11；使用锁文件安装 |
+| Web UI | 本次构建使用 Node.js 24.15.0 与 pnpm 11.9.0，按锁文件安装 |
 
 用 Android Studio 配置 SDK，或设置 `ANDROID_HOME`。Debug 构建使用项目默认调试签名，不需要 Firebase 项目文件。
 
@@ -28,11 +28,14 @@ APK 输出位于 `app/build/outputs/apk/github/debug/`，包括 arm64-v8a、x86_
 
 ```sh
 ./gradlew :common:testDebugUnitTest :ai:testDebugUnitTest :app:testGithubDebugUnitTest
+./gradlew :mediagen:testDebugUnitTest :web:testDebugUnitTest
 ./gradlew :app:assembleGithubDebugAndroidTest
 ./gradlew spotlessCheck
 ```
 
-连接测试模拟器或设备后：
+工作区的单元测试需要 Unix 路径、文件权限与 /bin/sh。在 Linux 环境另跑 `./gradlew :workspace:testDebugUnitTest`。
+
+连接专用测试模拟器后运行以下命令。测试会创建和清理会话，请使用独立的测试数据。
 
 ```sh
 ./gradlew :app:connectedGithubDebugAndroidTest
@@ -51,7 +54,7 @@ git fetch --unshallow
 - Namespace：`me.rerere.rikkahub`。
 - 独立 applicationId：`me.rerere.rikkahub.context`。
 - Debug applicationId：`me.rerere.rikkahub.context.debug`。
-- 当前版本：`3.4.0-context.11`，versionCode 205。
+- 当前版本为 `3.4.1-context.25`，versionCode 219。
 
 当前公开 APK 使用 Debug 签名。Release 构建可按 `app/build.gradle.kts` 的 signingConfig，在本机 `local.properties` 配置 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`，然后运行：
 

@@ -1,0 +1,38 @@
+{
+  "model": "local-picker",
+  "messages": [
+    {
+      "role": "assistant",
+      "content": null,
+      "reasoning_content": "Compare both saved lengths.",
+      "tool_calls": [
+        {
+          "id": "src_a",
+          "type": "function",
+          "function": {
+            "name": "eval_javascript",
+            "arguments": "{\"code\":\"'{{last_user}}'.length\"}"
+          }
+        },
+        {
+          "id": "src_b",
+          "type": "function",
+          "function": {
+            "name": "eval_javascript",
+            "arguments": "{\"code\":\"'second'.length\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "src_b",
+      "content": "Recorded length B"
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "src_a",
+      "content": "Recorded length A"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "system_instruction": "policy",
+  "input": [
+    {
+      "type": "user_input",
+      "content": [
+        {
+          "type": "text",
+          "text": "start"
+        }
+      ]
+    },
+    {
+      "type": "thought",
+      "summary": [
+        {
+          "type": "text",
+          "text": "plan"
+        }
+      ]
+    },
+    {
+      "type": "function_call",
+      "id": "a",
+      "name": "find",
+      "arguments": {
+        "n": 1
+      }
+    },
+    {
+      "type": "function_call",
+      "id": "b",
+      "name": "find",
+      "arguments": {
+        "n": 2
+      }
+    },
+    {
+      "type": "function_result",
+      "call_id": "b",
+      "name": "find",
+      "result": [
+        {
+          "type": "text",
+          "text": "two"
+        }
+      ]
+    },
+    {
+      "type": "function_result",
+      "call_id": "a",
+      "name": "find",
+      "result": [
+        {
+          "type": "text",
+          "text": "one"
+        }
+      ]
+    },
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "text",
+          "text": "done"
+        }
+      ]
+    }
+  ]
+}

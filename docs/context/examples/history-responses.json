@@ -1,0 +1,36 @@
+{
+  "model": "unrelated",
+  "instructions": "Imported instruction",
+  "input": [
+    {
+      "role": "user",
+      "content": "Choose both samples"
+    },
+    {
+      "type": "function_call",
+      "call_id": "a",
+      "name": "palette",
+      "arguments": "{\"key\":\"A\"}"
+    },
+    {
+      "type": "function_call",
+      "call_id": "b",
+      "name": "palette",
+      "arguments": "{\"key\":\"B\"}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "b",
+      "output": "RAW_TEAL"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "a",
+      "output": "RAW_ORANGE"
+    },
+    {
+      "role": "assistant",
+      "content": "Exclude this row"
+    }
+  ]
+}

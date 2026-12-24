@@ -1,0 +1,13 @@
+{
+  "role": "assistant",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "Choose a trail"
+    },
+    {
+      "type": "text",
+      "text": "Ask the guide."
+    }
+  ]
+}

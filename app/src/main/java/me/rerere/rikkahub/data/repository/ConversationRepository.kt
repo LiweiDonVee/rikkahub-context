@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.repository
 
 import android.database.sqlite.SQLiteBlobTooBigException
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.util.Log
 import androidx.core.net.toUri
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
@@ -9,12 +11,18 @@ import androidx.paging.PagingSource
 import androidx.paging.map
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.data.ai.tools.local.askUserQuestions
 import me.rerere.rikkahub.data.ai.tools.local.savedAskUserAnswers
@@ -56,10 +64,13 @@ class ConversationRepository(
     private val database: AppDatabase,
     private val filesManager: FilesManager,
     private val messageFtsManager: MessageFtsManager,
+    private val appScope: AppScope,
 ) {
+    private val rebuildIndexMutex = Mutex()
     private val branchDAO get() = database.conversationBranchDao()
 
     companion object {
+        private const val TAG = "ConversationRepository"
         private const val PAGE_SIZE = 20
         private const val INITIAL_LOAD_SIZE = 40
     }
@@ -361,10 +372,10 @@ class ConversationRepository(
     }
 
     suspend fun insertConversation(conversation: Conversation) {
-        database.withTransaction {
+        indexedTransaction {
             conversationDAO.insert(conversationToConversationEntity(conversation))
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
-            messageFtsManager.appendNodes(conversation.id.toString(), conversation.messageNodes)
+            writeIndex { messageFtsManager.appendNodes(conversation.id.toString(), conversation.messageNodes) }
         }
     }
 
@@ -398,7 +409,7 @@ class ConversationRepository(
         tree: ConversationTree,
         requests: TavernProjectRequests.Restore? = null,
     ) {
-        database.withTransaction {
+        indexedTransaction {
             insertConversation(conversation)
             branchDAO.insertLinks(tree.links)
             branchDAO.insertBranches(tree.branches)
@@ -408,7 +419,7 @@ class ConversationRepository(
     }
 
     suspend fun updateConversation(conversation: Conversation, previous: Conversation? = null) {
-        database.withTransaction {
+        indexedTransaction {
             val id = conversation.id.toString()
             val old = previous ?: getConversationById(conversation.id)
             val oldNodes = old?.messageNodes.orEmpty()
@@ -462,7 +473,7 @@ class ConversationRepository(
             if (removed.isNotEmpty()) deleteNodeFavorites(conversation.id, removed.map { Uuid.parse(it) })
             indexRemovals.addAll(removed)
             if (indexWrites.isNotEmpty() || indexRemovals.isNotEmpty()) {
-                messageFtsManager.replaceNodes(id, indexRemovals, indexWrites)
+                writeIndex { messageFtsManager.replaceNodes(id, indexRemovals, indexWrites) }
             }
         }
     }
@@ -513,7 +524,7 @@ class ConversationRepository(
         messageId: Uuid,
         reviseMessage: ((UIMessage) -> UIMessage)? = null,
     ): Conversation =
-        database.withTransaction {
+        indexedTransaction {
             val conversation = checkNotNull(getConversationById(conversationId))
             val nodeIndex = conversation.messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
             require(nodeIndex >= 0) { "Message not found in the active branch" }
@@ -529,7 +540,7 @@ class ConversationRepository(
                     val node = selected.copy(messages = selected.messages + revised)
                     require(!revised.hasBase64Part())
                     messageNodeDAO.insertAll(listOf(node.toEntity(id, nodeIndex)))
-                    messageFtsManager.appendNodes(id, listOf(node.copy(messages = listOf(revised), selectIndex = 0)))
+                    writeIndex { messageFtsManager.appendNodes(id, listOf(node.copy(messages = listOf(revised), selectIndex = 0))) }
                 }
             }
             val previous = branchDAO.active(id) ?: seedBranch(id, conversation.messageNodes)
@@ -595,7 +606,7 @@ class ConversationRepository(
         position: ContextInsertionPosition,
         nodes: List<MessageNode>,
         prepare: (Conversation) -> Conversation,
-    ): Conversation = database.withTransaction {
+    ): Conversation = indexedTransaction {
         val previous = if (branchId != null) {
             switchConversationBranch(conversationId, branchId)
         } else {
@@ -619,7 +630,7 @@ class ConversationRepository(
         position: ContextInsertionPosition,
         nodes: List<MessageNode>,
         prepare: (Conversation) -> Conversation,
-    ): MovedContext = database.withTransaction {
+    ): MovedContext = indexedTransaction {
         val id = sourceId.toString()
         val source = if (sourceBranch != null) {
             switchConversationBranch(sourceId, sourceBranch)
@@ -671,7 +682,7 @@ class ConversationRepository(
         conversation: Conversation,
         sourceLinks: List<ConversationPathEntity>,
         sourceTipId: String?,
-    ): Boolean = database.withTransaction {
+    ): Boolean = indexedTransaction {
         val id = conversation.id.toString()
         val existing = conversationDAO.getConversationById(id)
         val oldBranches = branchDAO.branches(id)
@@ -686,7 +697,7 @@ class ConversationRepository(
             ConversationBranchEntity("deepseek:$tip", id, tip, existing == null && tip == tips.first())
         }
         if (existing != null && oldBranches.isNotEmpty() && newNodes.isEmpty() &&
-            newLinks.isEmpty() && newBranches.isEmpty()) return@withTransaction false
+            newLinks.isEmpty() && newBranches.isEmpty()) return@indexedTransaction false
 
         val oldPath = if (existing != null && oldBranches.isEmpty()) loadMessageNodes(id) else emptyList()
         if (existing == null) {
@@ -715,7 +726,7 @@ class ConversationRepository(
             }
         }
         if (existing == null) newBranches.firstOrNull { it.active }?.let { updateImportedPreview(conversation, sourceLinks, it.tipId) }
-        messageFtsManager.appendNodes(id, newNodes)
+        writeIndex { messageFtsManager.appendNodes(id, newNodes) }
         true
     }
 
@@ -820,8 +831,8 @@ class ConversationRepository(
         }
         val archivedFiles = database.contextRequestDao().responseFileLists(conversationId)
             .flatMap { JsonInstant.decodeFromString<List<String>>(it) }.map { it.toUri() }
-        messageFtsManager.deleteConversation(conversationId)
-        database.withTransaction {
+        indexedTransaction {
+            writeIndex { messageFtsManager.deleteConversation(conversationId) }
             // 收藏表和会话没有外键，要单独删
             favoriteDAO.deleteNodeFavoritesOfConversation(conversationId)
             // message_node 会通过 CASCADE 自动删除
@@ -855,32 +866,87 @@ class ConversationRepository(
     }
 
     internal suspend fun libraryMessagePage(assistantId: Uuid?, query: String, offset: Int, limit: Int) =
-        messageFtsManager.search(query, assistantIds = assistantId?.let { listOf(it.toString()) }, offset = offset, limit = limit)
+        searchIndex { messageFtsManager.search(query, assistantIds = assistantId?.let { listOf(it.toString()) }, offset = offset, limit = limit) }
 
     suspend fun searchMessages(
         keyword: String,
         sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
         assistantId: Uuid? = null,
-    ) = messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
+    ) = searchIndex {
+        messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
+    }
 
     internal suspend fun searchConversationMessages(conversationId: Uuid, keyword: String) =
-        messageFtsManager.search(keyword, conversationId = conversationId.toString())
+        searchIndex { messageFtsManager.search(keyword, conversationId = conversationId.toString()) }
 
     /** 只在 [assistantIds] 这些助手的对话里搜索 */
     suspend fun searchMessagesOfAssistants(keyword: String, assistantIds: Set<Uuid>) =
-        messageFtsManager.search(keyword, MessageSearchSort.RELEVANCE, assistantIds.map { it.toString() })
+        searchIndex { messageFtsManager.search(keyword, MessageSearchSort.RELEVANCE, assistantIds.map { it.toString() }) }
+
+    // Tag only failures from FTS statements. Errors reading/writing the primary tables must propagate.
+    private class IndexCorruption(val error: SQLiteDatabaseCorruptException) : RuntimeException(error)
+
+    private suspend fun writeIndex(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: SQLiteDatabaseCorruptException) {
+            throw IndexCorruption(e)
+        }
+    }
+
+    // A nested Room transaction cannot recover after a failed statement. Roll back the entire
+    // operation (including both chats for moves) before resetting the index and retrying once.
+    private suspend fun <T> indexedTransaction(block: suspend () -> T): T {
+        try {
+            return database.withTransaction(block)
+        } catch (e: IndexCorruption) {
+            if (database.inTransaction()) throw e
+            recoverIndex(e.error)
+        }
+        try {
+            return database.withTransaction(block)
+        } catch (e: IndexCorruption) {
+            throw e.error
+        }
+    }
+
+    private suspend fun <T> searchIndex(block: suspend () -> List<T>): List<T> = try {
+        block()
+    } catch (e: SQLiteDatabaseCorruptException) {
+        recoverIndex(e)
+        emptyList()
+    }
+
+    private suspend fun recoverIndex(error: SQLiteDatabaseCorruptException) = withContext(NonCancellable) {
+        // A cancelled search must not leave an empty index without scheduling a rebuild.
+        if (!messageFtsManager.resetIfOnlyIndexCorrupt()) throw error
+        appScope.launch {
+            try {
+                rebuildAllIndexes()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Rebuilding the message index failed", e)
+            }
+        }
+        Unit
+    }
 
     suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) =
-        database.withTransaction {
+        rebuildIndexMutex.withLock {
             messageFtsManager.deleteAll()
             val allIds = conversationDAO.getAllIds()
             allIds.forEachIndexed { index, id ->
-                // Index usable rows without changing any stored messages or branch paths.
-                for (ids in messageNodeDAO.getIds(id).chunked(64)) {
-                    val nodes = messageNodeDAO.getByIds(ids).mapNotNull { entity ->
-                        decodeSqliteJsonOrNull<List<UIMessage>>(entity.messages)?.let { entity.toModel(emptySet(), it) }
+                database.withTransaction {
+                    // Saves can run between chats. Remove any rows appended since deleteAll, then
+                    // index every stored version and branch, including those outside the active path.
+                    messageFtsManager.deleteConversation(id)
+                    for (ids in messageNodeDAO.getIds(id).chunked(64)) {
+                        val nodes = messageNodeDAO.getByIds(ids).mapNotNull { entity ->
+                            decodeSqliteJsonOrNull<List<UIMessage>>(entity.messages)?.let { entity.toModel(emptySet(), it) }
+                        }
+                        messageFtsManager.appendNodes(id, nodes)
                     }
-                    messageFtsManager.appendNodes(id, nodes)
                 }
                 onProgress(index + 1, allIds.size)
             }

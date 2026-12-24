@@ -3,7 +3,7 @@
   <h1>RikkaHub Context Engineering</h1>
   <p><strong>Your context. Your decisions.</strong></p>
   <p>A native Android workspace for user-directed context engineering.</p>
-  <p><a href="https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.4.0-context.11">Download APK</a> · <a href="README.md">简体中文</a> · <a href="README_ZH_TW.md">繁體中文</a></p>
+  <p><a href="https://github.com/LiweiDonVee/rikkahub-context/releases/tag/v3.4.1-context.25">Download APK</a> · <a href="README.md">简体中文</a> · <a href="README_ZH_TW.md">繁體中文</a></p>
 </div>
 
 An independent fork of [RikkaHub](https://github.com/rikkahub/rikkahub) that puts context composition in your hands.
@@ -13,6 +13,14 @@ Edit messages, accessible reasoning, tool calls, tool results, and assistant pre
 **Editing, selection, execution, and continuation are separate actions under your control.** Edit the current history directly, keep an alternative reply, or create a conversation branch.
 
 Edited Thinking is sent through the current provider with its metadata preserved. Successful replies render normally; failures report the endpoint’s actual error.
+
+## New in Context 25
+
+Open the chat menu to import a raw JSON request, pick messages and an insertion point, then inspect the resulting request before saving. Try the [Responses example](docs/context/examples/history-responses.json). Use the pre-send review to edit the entire body, then check the sent body in the request archive.
+
+Build reusable prompts with reasoning and completed tool calls, draft skills for approval, or ask the optional core assistant to work across conversations. Switch to an image or video model in chat to generate media from the current prompt and selected files.
+
+[Guide in Chinese](docs/context/README.md) · [JSON examples](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.1-context.25/RikkaHub-Context-JSON-examples.zip) · [Upstream 3.4.1](https://github.com/rikkahub/rikkahub/releases/tag/3.4.1)
 
 ## What you can do
 
@@ -57,11 +65,11 @@ Choose the DeepSeek export ZIP in **Settings → Backup and restore → Import a
 
 ## Install
 
-Current version: **3.4.0-context.11**. Android 8.0 / API 26 or later.
+**3.4.1-context.25** supports Android 8.0 / API 26 and later.
 
-- [ARM64 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.0-context.11/RikkaHub-Context-3.4.0-context.11-arm64-v8a-debug.apk).
-- [Universal APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.0-context.11/RikkaHub-Context-3.4.0-context.11-universal-debug.apk), with ARM64 and x86_64.
-- [Releases](https://github.com/LiweiDonVee/rikkahub-context/releases) · [SHA-256 checksums](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.0-context.11/SHA256SUMS.txt).
+- [ARM64 APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.1-context.25/RikkaHub-Context-3.4.1-context.25-arm64-v8a-debug.apk).
+- [Universal APK](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.1-context.25/RikkaHub-Context-3.4.1-context.25-universal-debug.apk), with ARM64 and x86_64.
+- [Releases](https://github.com/LiweiDonVee/rikkahub-context/releases) · [SHA-256 checksums](https://github.com/LiweiDonVee/rikkahub-context/releases/download/v3.4.1-context.25/SHA256SUMS.txt).
 
 The current APKs use Debug signing and package `me.rerere.rikkahub.context.debug`, so they can coexist with official RikkaHub. Configure your own provider, endpoint and model in the existing settings.
 

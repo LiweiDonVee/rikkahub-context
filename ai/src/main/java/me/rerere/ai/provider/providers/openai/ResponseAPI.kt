@@ -58,7 +58,8 @@ import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
-import me.rerere.ai.util.providerFailure
+import me.rerere.ai.util.sseFailure
+import me.rerere.ai.util.toHttpException
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
@@ -142,7 +143,8 @@ class ResponseAPI(
         // await() waits for the response headers; reading the body can still block.
         client.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
-                throw Exception("Failed to get response: ${response.code} ${response.body.string()}")
+                val body = response.body.string()
+                throw response.toHttpException(body, "Failed to get response: ${response.code} $body")
             }
 
             val bodyStr = response.body.string()
@@ -200,7 +202,7 @@ class ResponseAPI(
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 val errorResponse = response?.takeUnless { it.isSuccessful && t is IOException }
-                close(providerFailure(errorResponse, t))
+                close(sseFailure(t, errorResponse))
             }
 
             override fun onClosed(eventSource: EventSource) {

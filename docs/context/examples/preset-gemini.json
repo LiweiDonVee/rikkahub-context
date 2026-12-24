@@ -1,0 +1,31 @@
+{
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "Listen carefully."
+      }
+    ]
+  },
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "Choose a river"
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "text": "Compare the bridges.",
+          "thought": true
+        },
+        {
+          "text": "River Avon"
+        }
+      ]
+    }
+  ]
+}

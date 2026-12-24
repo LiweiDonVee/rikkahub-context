@@ -220,6 +220,7 @@ class ConversationRepositoryLoneSurrogateTest {
             database = database,
             filesManager = FilesManager(context, FilesRepository(database.managedFileDao()), scope),
             messageFtsManager = MessageFtsManager(database),
+            appScope = scope,
         )
     }
 

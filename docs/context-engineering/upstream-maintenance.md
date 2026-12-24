@@ -1,6 +1,6 @@
 # 维护与上游同步
 
-公开 Fork：[LiweiDonVee/rikkahub-context](https://github.com/LiweiDonVee/rikkahub-context)。维护分支为 `main`；上游为 [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub)，当前已合并的上游稳定版为 `3.4.0`，另合入主分支至 `52c54de5ddcb763e9ce342482d4084d549ff7249`。
+[公开 Fork](https://github.com/LiweiDonVee/rikkahub-context) 的维护分支为 `main`。本次合并 [RikkaHub 3.4.1](https://github.com/rikkahub/rikkahub/releases/tag/3.4.1)，包含上游主线至 [920ad00c](https://github.com/rikkahub/rikkahub/commit/920ad00cbb027a7281da6341f6d776ff9b19d3b4)。
 
 ## 同步
 

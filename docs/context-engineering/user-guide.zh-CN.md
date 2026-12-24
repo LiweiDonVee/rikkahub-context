@@ -2,6 +2,8 @@
 
 RikkaHub Context Engineering 让你直接组织下一次模型交互。历史可以编辑，请求可以选择，工具可以单独运行；你决定每一步从哪里开始。
 
+[编排指南](../context/README.md) 介绍原始请求导入、消息拼接、模式选工具、技能注册、核心助手和聊天媒体生成，附六份可以直接打开的 JSON。
+
 ## 开始使用
 
 1. 从[本项目 Releases](https://github.com/LiweiDonVee/rikkahub-context/releases) 安装 APK。

@@ -354,7 +354,7 @@ class ChatRequestFactory(
         // 压缩指令不经过输入转换器，模板转换器会把其中的花括号当成模板语法
         val result = withRetry(
             policy = turn.settings.retryPolicy(),
-            onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
+            onRetry = { Log.w(TAG, "Compression request failed (${it.cause.javaClass.simpleName}), retrying in ${it.delay}") },
         ) {
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),

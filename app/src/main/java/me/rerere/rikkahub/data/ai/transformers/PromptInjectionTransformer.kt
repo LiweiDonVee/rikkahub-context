@@ -5,8 +5,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.InjectionPosition
-import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.Lorebook
+import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.data.model.extractContextForMatching
 import me.rerere.rikkahub.data.model.isTriggered
 
@@ -104,61 +104,52 @@ internal fun applyInjections(
     byPosition: Map<InjectionPosition, List<PromptInjection>>
 ): List<UIMessage> {
     val result = messages.toMutableList()
+    val compiler = ModeSequenceCompiler(messages)
+    fun PromptInjection.structured() = this is PromptInjection.ModeInjection && sequence.isNotEmpty()
 
-    // 找到系统消息的索引（通常是第一条）
-    val systemIndex = result.indexOfFirst { it.role == MessageRole.SYSTEM }
-
-    // 处理 BEFORE_SYSTEM_PROMPT 和 AFTER_SYSTEM_PROMPT
-    if (systemIndex >= 0) {
-        val beforeContent = byPosition[InjectionPosition.BEFORE_SYSTEM_PROMPT]
-            ?.joinToString("\n") { it.content } ?: ""
-        val afterContent = byPosition[InjectionPosition.AFTER_SYSTEM_PROMPT]
-            ?.joinToString("\n") { it.content } ?: ""
-
-        if (beforeContent.isNotEmpty() || afterContent.isNotEmpty()) {
-            val systemMessage = result[systemIndex]
-            val originalText = systemMessage.parts
-                .filterIsInstance<UIMessagePart.Text>()
-                .joinToString("") { it.text }
-
-            val newText = buildString {
-                if (beforeContent.isNotEmpty()) {
-                    append(beforeContent)
-                    appendLine()
-                }
-                append(originalText)
-                if (afterContent.isNotEmpty()) {
-                    appendLine()
-                    append(afterContent)
+    fun standalone(injections: List<PromptInjection>): List<UIMessage> {
+        if (injections.none { it.structured() }) return createMergedInjectionMessages(injections)
+        // Once a sequence is present, do not regroup equal roles across it.
+        return buildList {
+            for (injection in injections) {
+                if (injection is PromptInjection.ModeInjection && injection.sequence.isNotEmpty()) {
+                    addAll(compiler.compile(injection))
+                } else {
+                    addAll(createMergedInjectionMessages(listOf(injection)))
                 }
             }
-
-            result[systemIndex] = systemMessage.copy(
-                parts = listOf(UIMessagePart.Text(newText)),
-                isSynthetic = true,
-            )
-        }
-    } else {
-        // 没有系统消息时，创建一个新的系统消息
-        val beforeContent = byPosition[InjectionPosition.BEFORE_SYSTEM_PROMPT]
-            ?.joinToString("\n") { it.content } ?: ""
-        val afterContent = byPosition[InjectionPosition.AFTER_SYSTEM_PROMPT]
-            ?.joinToString("\n") { it.content } ?: ""
-
-        val combinedContent = buildString {
-            if (beforeContent.isNotEmpty()) {
-                append(beforeContent)
-            }
-            if (afterContent.isNotEmpty()) {
-                if (isNotEmpty()) appendLine()
-                append(afterContent)
-            }
-        }
-
-        if (combinedContent.isNotEmpty()) {
-            result.add(0, UIMessage.system(combinedContent).copy(isSynthetic = true))
         }
     }
+
+    // Preserve the concatenation semantics of existing system prompt snippets.
+    // A structured mode at the same position has its own message boundaries.
+    val before = byPosition[InjectionPosition.BEFORE_SYSTEM_PROMPT].orEmpty()
+    val after = byPosition[InjectionPosition.AFTER_SYSTEM_PROMPT].orEmpty()
+    val beforeContent = before.filterNot { it.structured() }.joinToString("\n") { it.content }
+    val afterContent = after.filterNot { it.structured() }.joinToString("\n") { it.content }
+    val systemIndex = result.indexOfFirst { it.role == MessageRole.SYSTEM }
+    val hasText = beforeContent.isNotEmpty() || afterContent.isNotEmpty()
+    if (hasText) {
+        if (systemIndex >= 0) {
+            val original = result[systemIndex]
+            val body = original.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
+            val content = buildString {
+                if (beforeContent.isNotEmpty()) appendLine(beforeContent)
+                append(body)
+                if (afterContent.isNotEmpty()) appendLine().append(afterContent)
+            }
+            result[systemIndex] = original.copy(parts = listOf(UIMessagePart.Text(content)), isSynthetic = true)
+        } else {
+            val content = listOf(beforeContent, afterContent).filter { it.isNotEmpty() }.joinToString("\n")
+            result.add(0, UIMessage.system(content).copy(isSynthetic = true))
+        }
+    }
+    val systemStart = systemIndex.coerceAtLeast(0)
+    val systemEnd = if (systemIndex >= 0 || hasText) systemStart + 1 else 0
+    val beforeRows = before.filter { it.structured() }
+    val afterRows = after.filter { it.structured() }
+    if (afterRows.isNotEmpty()) result.addAll(systemEnd, standalone(afterRows))
+    if (beforeRows.isNotEmpty()) result.addAll(systemStart, standalone(beforeRows))
 
     // 处理 TOP_OF_CHAT：在第一条用户消息之前插入
     val topInjections = byPosition[InjectionPosition.TOP_OF_CHAT]
@@ -167,7 +158,7 @@ internal fun applyInjections(
         var insertIndex = result.indexOfFirst { it.role == MessageRole.USER }
             .takeIf { it >= 0 } ?: result.size
         insertIndex = findSafeInsertIndex(result, insertIndex)
-        createMergedInjectionMessages(topInjections).forEach { message ->
+        standalone(topInjections).forEach { message ->
             result.add(insertIndex, message)
             insertIndex++
         }
@@ -178,7 +169,7 @@ internal fun applyInjections(
     if (!bottomInjections.isNullOrEmpty()) {
         var insertIndex = (result.size - 1).coerceAtLeast(0)
         insertIndex = findSafeInsertIndex(result, insertIndex)
-        createMergedInjectionMessages(bottomInjections).forEach { message ->
+        standalone(bottomInjections).forEach { message ->
             result.add(insertIndex, message)
             insertIndex++
         }
@@ -195,13 +186,21 @@ internal fun applyInjections(
             // depth=1 表示在最后一条消息之前，depth=2 表示在倒数第二条之前...
             var insertIndex = (result.size - depth.coerceAtLeast(1)).coerceIn(0, result.size)
             insertIndex = findSafeInsertIndex(result, insertIndex)
-            createMergedInjectionMessages(injections).forEach { message ->
+            standalone(injections).forEach { message ->
                 result.add(insertIndex, message)
                 insertIndex++
             }
         }
     }
 
+    // This is a semantic anchor. The old safe-index rule for insertion by depth
+    // would move an explicitly requested post-user sequence in front of the user
+    // on the first tool continuation. Always keep it at the original user boundary.
+    byPosition[InjectionPosition.AFTER_LAST_USER]?.let { injections ->
+        val last = result.indexOfLast { it.isUserRequest() }
+        if (last >= 0) result.addAll(last + 1, standalone(injections))
+    }
+    byPosition[InjectionPosition.END_OF_CHAT]?.let { result.addAll(standalone(it)) }
     return result
 }
 
@@ -239,8 +238,8 @@ internal fun findSafeInsertIndex(messages: List<UIMessage>, targetIndex: Int): I
 
         // 不能插入到 USER → ASSISTANT(含Tool) 之间
         val isPrevUser = prevMessage?.role == MessageRole.USER
-        val isCurrentAssistantWithTools = currentMessage?.role == MessageRole.ASSISTANT
-            && currentMessage.getTools().isNotEmpty()
+        val isCurrentAssistantWithTools = currentMessage?.role == MessageRole.ASSISTANT &&
+            currentMessage.getTools().isNotEmpty()
 
         if (isPrevUser && isCurrentAssistantWithTools) {
             index--

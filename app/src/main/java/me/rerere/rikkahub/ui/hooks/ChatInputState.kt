@@ -8,12 +8,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.ChatDraft
+import me.rerere.rikkahub.data.model.CoreTarget
 import kotlin.uuid.Uuid
 
 class ChatInputState {
     val textContent = TextFieldState()
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var editingMessage by mutableStateOf<Uuid?>(null)
+    var coreTarget by mutableStateOf<CoreTarget?>(null)
 
     /** 编辑中的消息允许改思考内容时不为 null，见 [setContents] */
     var editingReasoning by mutableStateOf<TextFieldState?>(null)
@@ -24,6 +26,7 @@ class ChatInputState {
     fun clearInput() {
         textContent.setTextAndPlaceCursorAtEnd("")
         messageContent = emptyList()
+        coreTarget = null
         editingMessage = null
         editingReasoning = null
         editingParts = null
@@ -46,6 +49,7 @@ class ChatInputState {
         text = textContent.text.toString(),
         parts = messageContent,
         editingMessageId = editingMessage,
+        coreTarget = coreTarget,
         editingParts = editingParts.takeIf { editingMessage != null },
         editingReasoning = editingReasoning?.text?.toString(),
     )
@@ -53,6 +57,7 @@ class ChatInputState {
     fun restoreDraft(draft: ChatDraft) {
         textContent.setTextAndPlaceCursorAtEnd(draft.text)
         messageContent = draft.parts
+        coreTarget = draft.coreTarget
         editingMessage = draft.editingMessageId
         editingParts = draft.editingParts
         editingAttachmentUrls = draft.editingParts.orEmpty().mapNotNull { it.attachmentUrlOrNull() }.toSet()
@@ -75,6 +80,7 @@ class ChatInputState {
     }
 
     fun setContents(contents: List<UIMessagePart>) {
+        coreTarget = null
         val lastTextIndex = contents.indexOfLast { it is UIMessagePart.Text }
         val text = if (lastTextIndex >= 0) {
             (contents[lastTextIndex] as UIMessagePart.Text).text

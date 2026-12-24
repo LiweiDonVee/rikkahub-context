@@ -157,6 +157,8 @@ fun CustomBodies(customBodies: List<CustomBody>, onUpdate: (List<CustomBody>) ->
             },
         )
 
+        RawBodyParameters(customBodies, onUpdate)
+
         CardGroup {
             customBodies.forEachIndexed { index, body ->
                 formItem {

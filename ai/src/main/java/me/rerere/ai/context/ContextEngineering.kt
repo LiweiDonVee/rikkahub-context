@@ -1,6 +1,7 @@
 package me.rerere.ai.context
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -55,32 +56,131 @@ data class ContextSelection(
     val includeToolResults: Boolean = true,
     val excludedMessages: Set<String> = emptySet(),
     val messageOrder: List<String> = emptyList(),
-)
+) {
+    // The order is reused across an agent's steps. Cache IDs and ranks only, never
+    // historical messages. A changed order or a data-class copy builds a new index.
+    @Transient
+    @Volatile
+    private var index: MessageRanks? = null
+
+    internal fun arrange(history: List<UIMessage>, ignoreMissing: Boolean): ArrayList<UIMessage> {
+        // compileContext compacts this private buffer in place. Never edit the source list.
+        if (messageOrder.isEmpty()) return ArrayList(history)
+        val ranks = index?.takeIf { it.ids == messageOrder } ?: MessageRanks(messageOrder).also { index = it }
+        return ranks.arrange(history, strict = true, ignoreMissing = ignoreMissing)
+    }
+}
 
 @Serializable
 data class ContextExclusion(val messageId: String, val partIndex: Int? = null, val reason: String)
 
-data class CompiledContext(val messages: List<UIMessage>, val exclusions: List<ContextExclusion>)
+data class CompiledContext(
+    val messages: List<UIMessage>,
+    val exclusions: List<ContextExclusion>,
+    /** Every retained message is one text part with no metadata, placeholder opener or checkpoint. */
+    val literalTextOnly: Boolean = false,
+)
+
+/** Explicit order is a prefix. Appended messages still follow it in their original order. */
+fun orderContextMessages(history: List<UIMessage>, order: List<String>, strict: Boolean = true): List<UIMessage> =
+    if (order.isEmpty()) history else MessageRanks(order).arrange(history, strict, ignoreMissing = false)
+
+private class MessageRanks(order: List<String>) {
+    val ids = order.toList()
+    private val positions = HashMap<String, Int>(ids.size * 4 / 3 + 1)
+
+    init {
+        for (i in ids.indices) positions.putIfAbsent(ids[i], i)
+    }
+
+    // Reusing an explicit order is common across turns. For a complete one-to-one
+    // order, the previous permutation avoids all hash lookups. Validate each current
+    // ID as it is copied: edits to content or metadata must always use the live row.
+    @Volatile
+    private var permutation: IntArray? = null
+
+    fun arrange(history: List<UIMessage>, strict: Boolean, ignoreMissing: Boolean): ArrayList<UIMessage> {
+        val rows = if (history is RandomAccess) history else ArrayList(history)
+        val result = ArrayList<UIMessage>(rows.size)
+        val cached = permutation
+        if (cached != null && cached.size == rows.size) {
+            for (i in cached.indices) {
+                val row = rows[cached[i] - 1]
+                if (row.contextKey != ids[i]) break
+                result.add(row)
+            }
+            if (result.size == rows.size) return result
+            result.clear()
+        }
+        // Store one-based indices, leaving zero for an unmatched ID.
+        val slots = IntArray(ids.size)
+        var tail: ArrayList<UIMessage>? = null
+        for (i in rows.indices) {
+            val message = rows[i]
+            val position = positions[message.contextKey]
+            // The last occurrence of a selected ID wins. Unselected duplicates remain in the tail.
+            if (position == null) {
+                if (tail == null) tail = ArrayList()
+                tail.add(message)
+            } else slots[position] = i + 1
+        }
+        for (i in slots.indices) {
+            val slot = slots[i]
+            if (slot != 0) {
+                result.add(rows[slot - 1])
+            } else if (strict) {
+                // A repeated ID is only an error if it survived the context limit.
+                val first = positions.getValue(ids[i])
+                require(slots[first] == 0) { "Duplicate message in order" }
+                require(ignoreMissing) { "Message order refers to missing history" }
+            }
+        }
+        if (tail != null) result.addAll(tail)
+        else if (result.size == rows.size && result.size == slots.size) permutation = slots
+        return result
+    }
+}
 
 /** Select a request context without changing the stored history or executing anything. */
-fun compileContext(history: List<UIMessage>, selection: ContextSelection): CompiledContext {
+fun compileContext(history: List<UIMessage>, selection: ContextSelection): CompiledContext =
+    compileContext(history, selection, ignoreMissingOrderIds = false)
+
+fun compileContext(
+    history: List<UIMessage>,
+    selection: ContextSelection,
+    ignoreMissingOrderIds: Boolean,
+): CompiledContext {
     val exclusions = mutableListOf<ContextExclusion>()
-    val byId = history.associateBy { it.id.toString() }
-    val orderedIds = selection.messageOrder.toSet()
-    require(selection.messageOrder.distinct().size == selection.messageOrder.size) { "Duplicate message in order" }
-    require(selection.messageOrder.all { it in byId }) { "Message order refers to missing history" }
-    val ordered = if (selection.messageOrder.isEmpty()) history else {
-        selection.messageOrder.map { byId.getValue(it) } + history.filter { it.id.toString() !in orderedIds }
-    }
-    val selected = ordered.mapNotNull { message ->
-        val id = message.id.toString()
-        if (message.contextState.excluded || id in selection.excludedMessages) {
-            exclusions += ContextExclusion(id, reason = "Excluded by user")
-            return@mapNotNull null
+    val ordered = selection.arrange(history, ignoreMissingOrderIds)
+    val excluded = selection.excludedMessages.takeIf { it.isNotEmpty() }
+    var literalTextOnly = true
+    // Most rows pass straight through. Only write if a previous row was omitted
+    // or a part of this message was edited.
+    var retained = 0
+    for (i in ordered.indices) {
+        val message = ordered[i]
+        val state = message.contextState
+        if (state.excluded ||
+            (excluded != null && message.contextKey in excluded)
+        ) {
+            exclusions += ContextExclusion(message.contextKey, reason = "Excluded by user")
+            continue
         }
-        val parts = message.parts.mapIndexedNotNull { index, part ->
+        // Text has no tool/reasoning delivery rules. Inspect it here, before the general
+        // multipart loop, so request preparation need not rescan plain histories.
+        val parts = message.parts
+        val text = if (parts.size == 1) parts[0] as? UIMessagePart.Text else null
+        if (text != null && state.excludedParts.isEmpty()) {
+            if (literalTextOnly && (text.metadata != null || !text.hasLiteralText() || message.isContextCheckpoint)) literalTextOnly = false
+            if (retained != i) ordered[retained] = message
+            retained++
+            continue
+        }
+        literalTextOnly = false
+        var edited: MutableList<UIMessagePart>? = null
+        for ((index, part) in message.parts.withIndex()) {
             val reason = when {
-                index in message.contextState.excludedParts -> "Part excluded by user"
+                index in state.excludedParts -> "Part excluded by user"
                 part is UIMessagePart.Reasoning && !selection.includeReasoning -> "History thinking excluded"
                 part is UIMessagePart.Tool && part.toolName == "use_skill" && !selection.includeSkills -> "Skill excluded"
                 part is UIMessagePart.Tool && (!selection.includeToolCalls || !selection.includeToolResults) ->
@@ -88,26 +188,34 @@ fun compileContext(history: List<UIMessage>, selection: ContextSelection): Compi
                 part is UIMessagePart.Tool && !part.isExecuted -> "Tool result missing; historical tool is never replayed"
                 else -> null
             }
-            if (reason != null) {
-                exclusions += ContextExclusion(id, index, reason)
-                null
-            } else {
-                if (part is UIMessagePart.Tool) {
-                    require(runCatching { json.parseToJsonElement(part.input) is JsonObject }.getOrDefault(false)) {
-                        "Historical tool ${part.toolCallId} has invalid arguments. Edit or exclude it before sending."
-                    }
+            val userReasoning = (part as? UIMessagePart.Reasoning)?.takeIf { index in message.contextState.invalidOpaqueParts }
+            if (edited == null && (reason != null || userReasoning != null)) {
+                edited = ArrayList<UIMessagePart>(message.parts.size).apply {
+                    addAll(message.parts.subList(0, index))
                 }
-                if (part is UIMessagePart.Reasoning && index in message.contextState.invalidOpaqueParts) {
-                    part.withUserReasoning(part.reasoning)
-                } else part
             }
+            if (reason != null) {
+                exclusions += ContextExclusion(message.contextKey, index, reason)
+                continue
+            }
+            if (part is UIMessagePart.Tool) {
+                require(runCatching { json.parseToJsonElement(part.input) is JsonObject }.getOrDefault(false)) {
+                    "Historical tool ${part.toolCallId} has invalid arguments. Edit or exclude it before sending."
+                }
+            }
+            edited?.add(userReasoning?.withUserReasoning(userReasoning.reasoning) ?: part)
         }
-        if (parts.isEmpty()) {
-            exclusions += ContextExclusion(id, reason = "消息没有选中的内容，未进入请求")
-            null
-        } else message.copy(parts = parts)
+        if ((edited ?: message.parts).isEmpty()) {
+            exclusions += ContextExclusion(message.contextKey, reason = "消息没有选中的内容，未进入请求")
+        } else {
+            if (retained != i || edited != null) {
+                ordered[retained] = if (edited == null) message else message.copy(parts = edited)
+            }
+            retained++
+        }
     }
-    return CompiledContext(selected, exclusions)
+    if (retained < ordered.size) ordered.subList(retained, ordered.size).clear()
+    return CompiledContext(ordered, exclusions, literalTextOnly)
 }
 
 fun hasOpaqueState(part: UIMessagePart): Boolean = part.metadata?.keys?.any {

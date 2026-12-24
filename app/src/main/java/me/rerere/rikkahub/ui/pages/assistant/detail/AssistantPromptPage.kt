@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -46,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.key
@@ -66,10 +68,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastForEachIndexed
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.transformers.DefaultPlaceholderProvider
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
@@ -78,8 +78,8 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.AssistantRegex
-import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.ui.components.context.SystemPromptRequestActions
 import me.rerere.rikkahub.ui.components.message.ChatMessage
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -169,16 +169,13 @@ private fun AssistantPromptContent(
                 // 不使用 rememberTextFieldState：它会把整段文本和撤销历史写进 saved state，
                 // 提示词过大时切后台会触发 TransactionTooLargeException。
                 // 内容已通过 onUpdate 持久化，无需再走 saved state。
-                val systemPromptValue = remember {
+                val systemPromptValue = remember(assistant.id) {
                     TextFieldState(initialText = assistant.systemPrompt)
                 }
-                LaunchedEffect(Unit) {
-                    snapshotFlow { systemPromptValue.text }.collect {
-                        onUpdate(
-                            assistant.copy(
-                                systemPrompt = it.toString()
-                            )
-                        )
+                val latest by rememberUpdatedState(assistant)
+                LaunchedEffect(systemPromptValue) {
+                    snapshotFlow { systemPromptValue.text.toString() }.collect { prompt ->
+                        if (prompt != latest.systemPrompt) onUpdate(latest.copy(systemPrompt = prompt))
                     }
                 }
 
@@ -188,6 +185,16 @@ private fun AssistantPromptContent(
                     minLines = 5,
                     maxLines = 10
                 )
+                SystemPromptRequestActions(
+                    destination = "系统提示词 · 只提取选中的指令，不改预填充消息",
+                    readPrompt = { systemPromptValue.text.toString() },
+                    onChange = { systemPromptValue.setTextAndPlaceCursorAtEnd(it) },
+                ) { prompt, fragment ->
+                    val current = assistant.copy(systemPrompt = prompt)
+                    presetRequestDraft(
+                        settings, current, fragment, current.presetMessages, startFull = true, label = "系统提示词",
+                    )
+                }
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(6.dp)

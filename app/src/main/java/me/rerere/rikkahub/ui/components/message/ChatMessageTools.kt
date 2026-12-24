@@ -19,6 +19,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import me.rerere.rikkahub.data.ai.coreassistant.isContactQuestion
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
@@ -31,10 +32,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.rikkahub.data.ai.tools.PROPOSE_SKILL
+import me.rerere.rikkahub.data.ai.tools.READ_SKILL_SOURCE
+import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
@@ -146,8 +153,12 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     onReanswerAskUser: (() -> Unit)? = null,
 ) {
     // ask_user 是交互式问答流程, 不走注册式渲染框架
+    if (tool.toolName == PROPOSE_SKILL && tool.isPending) {
+        PendingSkillStep(tool, onToolApproval)
+        return
+    }
     if (tool.toolName == ASK_USER_TOOL_NAME) {
-        AskUserToolStep(tool, loading, onToolAnswer, onReanswerAskUser)
+        AskUserToolStep(tool, loading, onToolAnswer, onReanswerAskUser, onToolApproval)
         return
     }
 
@@ -187,10 +198,13 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     val duration = rememberToolDuration(tool, loading)
 
     // 摘要由注册的渲染器决定; 图片输出与拒绝原因为所有工具通用
-    val hasExtraContent = renderer.hasSummary(context) || isDenied || images.isNotEmpty()
+    val registration = if (tool.toolName == PROPOSE_SKILL && !failed &&
+        outputJson?.jsonObjectOrNull?.get("registered") == JsonPrimitive(true)
+    ) (outputJson.jsonObjectOrNull?.get("name") as? JsonPrimitive)?.content else null
+    val hasExtraContent = registration != null || renderer.hasSummary(context) || isDenied || images.isNotEmpty()
     // 行点击固定用来打开详情，没有地方切换展开，文本样式下普通摘要就一直收起；
     // 但等待审批（要看清批准的是什么）、被拒绝（拒绝原因）、有图片输出时必须直接显示
-    val alwaysShowContent = isPending || isDenied || images.isNotEmpty()
+    val alwaysShowContent = registration != null || isPending || isDenied || images.isNotEmpty()
 
     ControlledChainOfThoughtStep(
         expanded = expanded,
@@ -216,7 +230,16 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         },
         label = {
             Text(
-                text = renderer.title(context),
+                text = when (tool.toolName) {
+                    PROPOSE_SKILL -> when {
+                        registration != null -> "已注册技能 · $registration"
+                        isDenied -> "已拒绝技能草稿"
+                        failed -> "技能注册失败"
+                        else -> "提交技能草稿"
+                    }
+                    READ_SKILL_SOURCE -> if (failed) "读取技能失败" else "参考已有技能"
+                    else -> renderer.title(context)
+                },
                 style = stepLabelTextStyle,
                 color = stepLabelColor(failed = failed),
                 modifier = Modifier.shimmer(isLoading = loading),
@@ -267,7 +290,12 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         content = if (hasExtraContent) {
             {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    renderer.Summary(context)
+                    if (registration != null) {
+                        val nav = LocalNavController.current
+                        TextButton(onClick = { nav.navigate(Screen.SkillDetail(registration)) }) { Text("编辑技能") }
+                    } else {
+                        renderer.Summary(context)
+                    }
                     if (images.isNotEmpty()) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -359,22 +387,83 @@ private fun ChainOfThoughtScope.AskUserToolStep(
     loading: Boolean,
     onToolAnswer: ((toolCallId: String, answer: ToolApprovalState.Answered) -> Unit)?,
     onReanswer: (() -> Unit)?,
+    onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)?,
 ) {
     val questions = remember(tool.input) { tool.askUserQuestions() }
-    val saved = remember(tool) { tool.savedAskUserAnswers() }
-    val firstQuestion = questions.firstOrNull()?.prompt ?: "..."
-    val canAnswer = tool.isPending && onToolAnswer != null
-    var expanded by remember(tool.isPending) { mutableStateOf(style == ChainOfThoughtStyle.CARD || tool.isPending) }
+    val chinese = Locale.current.language == "zh"
+    val colors = MaterialTheme.colorScheme
+    val request = if (chinese) "请求回复" else "Reply requested"
+    // Pending questions are pinned by ChatMessage. Keep the form itself outside the
+    // step's expandable detail so a tap cannot hide the controls or lose a draft.
+    if (tool.isPending) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(HugeIcons.BubbleChatQuestion, null, Modifier.size(20.dp), tint = colors.primary)
+                Text(request, style = MaterialTheme.typography.labelLargeEmphasized, color = colors.primary)
+            }
+            if (questions.isEmpty()) {
+                val error = if (chinese) "问题为空或格式有误，无法回答。" else "The question is missing or invalid."
+                Text(error, style = MaterialTheme.typography.bodyMedium, color = colors.error)
+                if (onToolApproval != null) {
+                    FilledTonalButton(
+                        onClick = { onToolApproval(tool.toolCallId, false, error) },
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text(stringResource(R.string.chat_message_tool_deny))
+                    }
+                }
+            } else if (onToolAnswer != null) {
+                var draft by rememberAskUserDraft(questions)
+                AskUserAnswerFields(questions, draft) { draft = it }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (tool.isContactQuestion && onToolApproval != null) {
+                        TextButton(onClick = { onToolApproval(tool.toolCallId, false, "用户跳过了这次提问") }) {
+                            Text(if (chinese) "跳过这次" else "Skip this time")
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = { onToolAnswer(tool.toolCallId, questions.askUserAnswer(draft)) },
+                        enabled = questions.hasAnswers(draft),
+                    ) {
+                        Icon(HugeIcons.Tick01, null, Modifier.size(16.dp))
+                        Text(stringResource(R.string.chat_message_tool_submit), Modifier.padding(start = 4.dp))
+                    }
+                }
+            } else {
+                questions.forEach { Text(it.prompt, style = MaterialTheme.typography.bodyMedium) }
+            }
+        }
+        return
+    }
 
+    val saved = remember(tool) { tool.savedAskUserAnswers() }
+    val denied = tool.approvalState as? ToolApprovalState.Denied
+    val answered = denied == null && (saved.isNotEmpty() || tool.approvalState is ToolApprovalState.Answered)
+    var expanded by remember { mutableStateOf(style == ChainOfThoughtStyle.CARD) }
+    val busy = loading && !answered && denied == null
     ControlledChainOfThoughtStep(
         expanded = expanded,
         onExpandedChange = { expanded = it },
         icon = {
-            if (loading) {
+            if (busy) {
                 DotLoading(size = 10.dp)
             } else {
                 Icon(
-                    imageVector = HugeIcons.BubbleChatQuestion,
+                    imageVector = when {
+                        denied != null -> HugeIcons.Cancel01
+                        answered -> HugeIcons.Tick01
+                        else -> HugeIcons.BubbleChatQuestion
+                    },
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                     tint = stepIconTint(),
@@ -383,53 +472,44 @@ private fun ChainOfThoughtScope.AskUserToolStep(
         },
         label = {
             Text(
-                text = if (questions.size <= 1) firstQuestion else stringResource(
-                    R.string.chat_message_tool_ask_questions,
-                    questions.size
-                ),
+                text = when {
+                    denied != null -> stringResource(R.string.chat_message_tool_denied)
+                    !expanded && questions.size == 1 -> questions.first().prompt
+                    answered -> if (chinese) "已回复" else "Answered"
+                    questions.size > 1 -> stringResource(R.string.chat_message_tool_ask_questions, questions.size)
+                    else -> request
+                },
                 style = stepLabelTextStyle,
                 color = stepLabelColor(),
-                modifier = Modifier.shimmer(isLoading = loading),
+                modifier = Modifier.shimmer(isLoading = busy),
                 maxLines = stepLabelMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
         },
         content = {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                if (canAnswer) {
-                    var draft by rememberAskUserDraft(questions)
-                    AskUserAnswerFields(questions, draft) { draft = it }
-                    FilledTonalButton(
-                        onClick = { onToolAnswer(tool.toolCallId, questions.askUserAnswer(draft)) },
-                        enabled = questions.hasAnswers(draft),
-                        modifier = Modifier.align(Alignment.End),
-                    ) {
-                        Icon(HugeIcons.Tick01, null, Modifier.size(16.dp))
-                        Text(stringResource(R.string.chat_message_tool_submit), Modifier.padding(start = 4.dp))
-                    }
-                } else {
-                    questions.forEach { question ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(question.prompt, style = MaterialTheme.typography.bodySmall)
-                            saved[question.id]?.let { value ->
-                                Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                            }
+                questions.forEach { question ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(question.prompt, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        saved[question.id]?.let { value ->
+                            Text(value, style = MaterialTheme.typography.titleSmallEmphasized, color = colors.primary)
                         }
                     }
-                    if (saved.isEmpty()) {
-                        val recorded = remember(tool) { tool.savedAskUserAnswerText() }
-                        if (recorded.isNotBlank()) {
-                            Text(recorded, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                }
+                if (saved.isEmpty()) {
+                    val recorded = remember(tool) { denied?.reason ?: tool.savedAskUserAnswerText() }
+                    if (recorded.isNotBlank()) {
+                        Text(recorded, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
-                    if (onReanswer != null && questions.isNotEmpty() &&
-                        (tool.isExecuted || tool.approvalState is ToolApprovalState.Answered)) {
-                        TextButton(onClick = onReanswer, modifier = Modifier.align(Alignment.End)) {
-                            Text(stringResource(R.string.chat_message_tool_ask_reanswer))
-                        }
+                }
+                if (onReanswer != null && questions.isNotEmpty() &&
+                    (tool.isExecuted || tool.approvalState is ToolApprovalState.Answered)
+                ) {
+                    FilledTonalButton(onClick = onReanswer, modifier = Modifier.align(Alignment.End)) {
+                        Text(stringResource(R.string.chat_message_tool_ask_reanswer))
                     }
                 }
             }
@@ -438,7 +518,7 @@ private fun ChainOfThoughtScope.AskUserToolStep(
 }
 
 @Composable
-private fun ToolDenyReasonDialog(
+internal fun ToolDenyReasonDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {

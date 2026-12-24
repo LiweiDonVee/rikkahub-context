@@ -67,9 +67,12 @@ import me.rerere.hugeicons.stroke.CalendarAdd01
 import me.rerere.hugeicons.stroke.SmartPhone01
 import me.rerere.hugeicons.stroke.Time02
 import me.rerere.hugeicons.stroke.VolumeHigh
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
+import me.rerere.rikkahub.data.ai.tools.memoryWritePath
+import me.rerere.rikkahub.data.ai.tools.memoryWriteReceipt
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -102,7 +105,7 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
 
     @Composable
     override fun title(context: ToolUIContext): String =
-        memoryToolTitle(toolName, context.arguments)
+        memoryToolTitle(context.tool, context.arguments)
             ?: stringResource(R.string.chat_message_tool_call_generic, toolName)
 
     // memory_read 的 path 是数组, 其余工具是单个路径
@@ -120,7 +123,10 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
         val paths = paths(context)
         // 参数还在生成时路径可能不完整; 删掉的文件没有详情可看
         val memoryId = context.assistant?.memoryId
-            ?.takeIf { !context.loading && toolName != MemoryToolNames.DELETE }
+            ?.takeIf {
+                !context.loading && toolName != MemoryToolNames.DELETE &&
+                    (toolName !in MemoryToolNames.WRITES || context.tool.memoryWritePath() != null)
+            }
         Column {
             paths.take(MAX_SUMMARY_PATHS).fastForEach { path ->
                 Row(
@@ -136,7 +142,7 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
                     Text(
                         text = path,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .shimmer(isLoading = context.loading),
@@ -148,7 +154,7 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
                             imageVector = HugeIcons.ArrowRight01,
                             contentDescription = null,
                             modifier = Modifier.size(12.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                         )
                     }
                 }
@@ -157,7 +163,7 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
                 Text(
                     text = "+${paths.size - MAX_SUMMARY_PATHS}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                 )
             }
         }
@@ -179,18 +185,28 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
 
 /** 记忆库工具的标题, 聊天消息与导出图片共用; 不是记忆库工具时返回 null */
 @Composable
-internal fun memoryToolTitle(toolName: String, arguments: JsonElement?): String? = when (toolName) {
-    MemoryToolNames.READ -> stringResource(R.string.chat_message_tool_read_memory)
-    MemoryToolNames.LIST -> stringResource(R.string.chat_message_tool_list_memory)
-    MemoryToolNames.WRITE -> if (arguments.getStringContent("if_version") == MemoryRepository.NEW_FILE_VERSION) {
-        stringResource(R.string.chat_message_tool_create_memory)
-    } else {
-        stringResource(R.string.chat_message_tool_edit_memory)
+internal fun memoryToolTitle(tool: UIMessagePart.Tool, arguments: JsonElement?): String? {
+    // A rejected write also has a tool result. Only a receipt with a path confirms a change.
+    if (tool.toolName in MemoryToolNames.WRITES) {
+        if (!tool.isExecuted) return stringResource(R.string.chat_message_tool_memory_pending)
+        val result = tool.memoryWriteReceipt() ?: return null
+        if ("error" in result) return stringResource(R.string.chat_message_tool_memory_unchanged)
+        // Imported or edited results may have no native receipt. Show only the tool name in that case.
+        if (result.getStringContent("path").isNullOrBlank()) return null
     }
+    return when (tool.toolName) {
+        MemoryToolNames.READ -> stringResource(R.string.chat_message_tool_read_memory)
+        MemoryToolNames.LIST -> stringResource(R.string.chat_message_tool_list_memory)
+        MemoryToolNames.WRITE -> if (arguments.getStringContent("if_version") == MemoryRepository.NEW_FILE_VERSION) {
+            stringResource(R.string.chat_message_tool_create_memory)
+        } else {
+            stringResource(R.string.chat_message_tool_edit_memory)
+        }
 
-    MemoryToolNames.STR_REPLACE, MemoryToolNames.APPEND -> stringResource(R.string.chat_message_tool_edit_memory)
-    MemoryToolNames.DELETE -> stringResource(R.string.chat_message_tool_delete_memory)
-    else -> null
+        MemoryToolNames.STR_REPLACE, MemoryToolNames.APPEND -> stringResource(R.string.chat_message_tool_edit_memory)
+        MemoryToolNames.DELETE -> stringResource(R.string.chat_message_tool_delete_memory)
+        else -> null
+    }
 }
 
 /**

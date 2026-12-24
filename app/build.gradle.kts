@@ -24,8 +24,8 @@ android {
         applicationId = "me.rerere.rikkahub.context"
         minSdk = 26
         targetSdk = 37
-        versionCode = 205
-        versionName = "3.4.0-context.11"
+        versionCode = 218
+        versionName = "3.4.0-context.24"
         buildConfigField("String", "UPDATE_FEED_URL", "\"\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -212,6 +212,7 @@ dependencies {
 
     // Compose
     implementation(libs.androidx.activity.compose)
+    implementation("androidx.viewpager:viewpager:1.0.0")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)

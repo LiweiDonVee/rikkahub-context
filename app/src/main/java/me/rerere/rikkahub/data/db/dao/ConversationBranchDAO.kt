@@ -16,6 +16,9 @@ interface ConversationBranchDAO {
     @Query("SELECT * FROM conversation_branch WHERE conversation_id = :conversationId ORDER BY rowid")
     suspend fun branches(conversationId: String): List<ConversationBranchEntity>
 
+    @Query("SELECT * FROM conversation_path WHERE id = :id")
+    suspend fun link(id: String): ConversationPathEntity?
+
     @Query("SELECT * FROM conversation_path WHERE conversation_id = :conversationId ORDER BY rowid")
     suspend fun links(conversationId: String): List<ConversationPathEntity>
 

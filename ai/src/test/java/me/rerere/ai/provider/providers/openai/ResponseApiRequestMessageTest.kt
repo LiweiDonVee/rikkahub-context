@@ -11,6 +11,8 @@ import me.rerere.ai.context.ContextMessageState
 import me.rerere.ai.context.ContextSelection
 import me.rerere.ai.context.compileContext
 import me.rerere.ai.context.saveContextEdit
+import me.rerere.ai.context.webSearchFields
+import me.rerere.ai.context.withWebSearchValues
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
@@ -104,7 +106,11 @@ class ResponseApiRequestMessageTest {
         assertEquals("Depth instruction", rows[4]["content"]!!.jsonPrimitive.content)
         assertEquals("Post-history", rows[6]["content"]!!.jsonPrimitive.content)
         assertEquals(rows[2]["call_id"], rows[3]["call_id"])
-        val normal = api.buildRequestBody(capability, messages, params, false)
+        assertEquals(ordered, api.buildRequestBody(capability, messages, params, false))
+        val inserted = api.buildRequestBody(capability, messages.subList(1, 5), params, false)
+        assertFalse(inserted.containsKey("instructions"))
+        assertEquals(rows.subList(1, 6), inserted.getValue("input").jsonArray.toList())
+        val normal = api.buildRequestBody(capability, messages.take(3), params, false)
         assertEquals("Opening", normal["instructions"]!!.jsonPrimitive.content)
         assertTrue(normal["input"]!!.jsonArray.none { it.jsonObject["role"]?.jsonPrimitive?.content == "system" })
     }
@@ -588,6 +594,41 @@ class ResponseApiRequestMessageTest {
 
         assertEquals(1, items.size)
         assertEquals("user", items.single().jsonObject["role"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun editedWebSearchReplaysOnlyExistingFields() {
+        val source = """{"type":"web_search_call","id":"ws_1","status":"completed",
+            "action":{"type":"search","queries":["old","ws_call_id=ws_1"],
+            "sources":[{"type":"url","url":"https://old.test","extra":{"title":"keep"}}]}}"""
+        val item = kotlinx.serialization.json.Json.parseToJsonElement(source).jsonObject
+        val tool = item.toOpenAIServerTool()
+        assertEquals(listOf("old", "https://old.test"), tool.webSearchFields().map { it.value })
+        val edited = tool.withWebSearchValues(listOf("new", "https://new.test"))
+        val messages = listOf(UIMessage.user("search"), UIMessage(role = MessageRole.ASSISTANT, parts = listOf(edited)))
+        val expected = kotlinx.serialization.json.Json.parseToJsonElement(source.replace("old", "new"))
+        assertEquals(expected, invokeBuildMessages(messages).last())
+        assertEquals(expected.jsonObject["action"], edited.input)
+        assertEquals(null, edited.output)
+        assertEquals(item.toOpenAIServerTool(), tool)
+    }
+
+    @Test
+    fun compatibleWebSearchKeepsOriginalResultKey() {
+        for (key in listOf("output", "result")) {
+            val source = """{"type":"web_search_call","id":"ws_2","status":"completed","action":{"query":"old"},
+                "$key":{"results":[{"title":"first"},{"snippet":"second","rank":2}]}}"""
+            val tool = kotlinx.serialization.json.Json.parseToJsonElement(source).jsonObject.toOpenAIServerTool()
+            assertEquals(listOf(null, 1, 2), tool.webSearchFields().map { it.group })
+            val edited = tool.withWebSearchValues(listOf("new", "first", ""))
+            val messages =
+                listOf(UIMessage.user("search"), UIMessage(role = MessageRole.ASSISTANT, parts = listOf(edited)))
+            val expected = kotlinx.serialization.json.Json.parseToJsonElement(
+                source.replace("old", "new").replace("second", "")
+            )
+            assertEquals(expected, invokeBuildMessages(messages).last())
+            assertEquals(expected.jsonObject[key], edited.output)
+        }
     }
 
     // ==================== Helper Functions ====================

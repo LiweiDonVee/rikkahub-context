@@ -2,11 +2,12 @@ package me.rerere.mediagen.provider.providers.openai
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import me.rerere.common.http.openAIImageEditBody
+import me.rerere.common.http.openAIImageSize
+import me.rerere.common.http.openAIImageUrl
 import me.rerere.mediagen.model.MediaGenerationInput
 import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaGenerationOutput
@@ -21,14 +22,12 @@ import me.rerere.mediagen.provider.providers.executeJson
 import me.rerere.mediagen.provider.providers.imageMimeType
 import me.rerere.mediagen.provider.providers.long
 import me.rerere.mediagen.provider.providers.obj
-import me.rerere.mediagen.provider.providers.postJson
 import me.rerere.mediagen.provider.providers.string
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
+import me.rerere.mediagen.provider.providers.toMediaRequestBody
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody
 import java.io.File
 import kotlin.io.encoding.Base64
 import kotlin.uuid.Uuid
@@ -46,15 +45,27 @@ class OpenAIMediaGenerationProvider(
         model: MediaGenerationModel,
         request: MediaGenerationRequest,
     ): Result<MediaGenerationTask> = runCatching {
-        val baseUrl = setting.baseUrl.trimEnd('/')
-        val builder = Request.Builder().addHeader("Authorization", "Bearer ${setting.apiKey}")
-        val httpRequest = if (request.inputs.isEmpty()) {
-            builder.url("$baseUrl/images/generations").postJson(buildGenerationBody(setting, model, request))
-        } else {
-            builder.url("$baseUrl/images/edits").post(buildEditBody(setting, model, request))
-        }.build()
-        request.imageDirectory?.let { client.executeImages(httpRequest, setting, id, model.modelId, it) }
-            ?: parseTask(client.executeJson(httpRequest, setting, id), model.modelId)
+        val body = buildCreateBody(setting, model, request)
+        val httpRequest = Request.Builder()
+            .url(openAIImageUrl(setting.baseUrl, body is MultipartBody))
+            .header("Authorization", "Bearer ${setting.apiKey}")
+            .post(body)
+            .build()
+        // OkHttp supplies the body's Content-Type, including the multipart boundary.
+        val headers = setting.customHeaders.filterNot { it.name.equals("Content-Type", ignoreCase = true) }
+        val configured = setting.copy(customHeaders = headers)
+        request.imageDirectory?.let { client.executeImages(httpRequest, configured, id, model.modelId, it) }
+            ?: parseTask(client.executeJson(httpRequest, configured, id), model.modelId)
+    }
+
+    internal fun buildCreateBody(
+        setting: MediaGenerationProviderSetting.OpenAI,
+        model: MediaGenerationModel,
+        request: MediaGenerationRequest,
+    ): RequestBody = if (request.inputs.isNotEmpty()) {
+        buildEditBody(setting, model, request)
+    } else {
+        buildGenerationBody(setting, model, request).toMediaRequestBody()
     }
 
     internal fun buildGenerationBody(
@@ -67,7 +78,7 @@ class OpenAIMediaGenerationProvider(
         put("model", model.modelId)
         put("prompt", request.prompt)
         request.count?.let { put("n", it) }
-        resolveSize(setting, model, request.resolution)?.let { put("size", it) }
+        openAIImageSize(setting.baseUrl, model.modelId, request.resolution)?.let { put("size", it) }
     }
 
     internal fun buildEditBody(
@@ -75,31 +86,14 @@ class OpenAIMediaGenerationProvider(
         model: MediaGenerationModel,
         request: MediaGenerationRequest,
     ): MultipartBody {
-        validate(request)
-        val fields = linkedMapOf<String, String>()
-        request.extraParameters.forEach { (key, value) ->
-            fields[key] = (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
-        }
-        fields["model"] = model.modelId
-        fields["prompt"] = request.prompt.orEmpty()
-        request.count?.let { fields["n"] = it.toString() }
-        resolveSize(setting, model, request.resolution)?.let { fields["size"] = it }
-
-        val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
-        fields.forEach { (key, value) -> builder.addFormDataPart(key, value) }
-
-        val imageFieldName = if (request.inputs.size == 1) "image" else "image[]"
-        request.inputs.forEach { input ->
+        val fields = buildGenerationBody(setting, model, request)
+        val files = request.inputs.map { input ->
             require(input is MediaGenerationInput.Image) {
                 "OpenAI image generation does not support ${input::class.simpleName} input"
             }
-            val file = File(input.url.removePrefix("file://"))
-            require(file.exists()) { "Image file does not exist: ${input.url}" }
-            val mediaType = EDIT_IMAGE_MEDIA_TYPES[file.extension.lowercase()]
-                ?: throw IllegalArgumentException("Unsupported image file type for OpenAI edit: ${file.extension}")
-            builder.addFormDataPart(imageFieldName, file.name, file.asRequestBody(mediaType.toMediaType()))
+            File(input.url.removePrefix("file://"))
         }
-        return builder.build()
+        return openAIImageEditBody(fields, files, request.editImageField)
     }
 
     internal fun parseTask(root: JsonObject, fallbackModel: String? = null): MediaGenerationTask {
@@ -145,29 +139,7 @@ class OpenAIMediaGenerationProvider(
         require(request.callbackUrl == null) { "OpenAI image generation returns results synchronously" }
     }
 
-    // "auto" 交给服务端默认值；Grok 的兼容接口不接受 size
-    private fun resolveSize(
-        setting: MediaGenerationProviderSetting.OpenAI,
-        model: MediaGenerationModel,
-        size: String?,
-    ): String? {
-        if (size.isNullOrBlank() || size.equals("auto", ignoreCase = true)) return null
-        return size.takeUnless { isGrok(setting, model) }
-    }
-
-    // 只匹配 x.ai 本身及其子域名，避免 "xxx-max.ai" 之类的中转域名被误判
-    private fun isGrok(setting: MediaGenerationProviderSetting.OpenAI, model: MediaGenerationModel): Boolean {
-        val host = setting.baseUrl.toHttpUrlOrNull()?.host?.lowercase()
-        return host == "x.ai" || host?.endsWith(".x.ai") == true || model.modelId.contains("grok", ignoreCase = true)
-    }
-
     private companion object {
         const val PROVIDER_ID = "openai"
-        val EDIT_IMAGE_MEDIA_TYPES = mapOf(
-            "png" to "image/png",
-            "jpg" to "image/jpeg",
-            "jpeg" to "image/jpeg",
-            "webp" to "image/webp",
-        )
     }
 }

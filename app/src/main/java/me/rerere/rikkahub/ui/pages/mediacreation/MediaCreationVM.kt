@@ -40,6 +40,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.registry.ImageGenerationRoute
 import me.rerere.mediagen.model.ImageRole
 import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaKind
@@ -60,10 +61,14 @@ import me.rerere.rikkahub.data.model.MediaCreationSession
 import me.rerere.rikkahub.data.model.MediaCreationStatus
 import me.rerere.rikkahub.data.model.MediaModelCatalog
 import me.rerere.rikkahub.data.model.MediaModelGroup
+import me.rerere.rikkahub.data.model.alternateImageRoute
 import me.rerere.rikkahub.data.model.canSubmit
 import me.rerere.rikkahub.data.model.discoverMediaModels
+import me.rerere.rikkahub.data.model.forImageRoute
+import me.rerere.rikkahub.data.model.imageOptions
 import me.rerere.rikkahub.data.model.mediaModelCatalog
 import me.rerere.rikkahub.data.model.supportedBy
+import me.rerere.rikkahub.data.model.withImageRoute
 import me.rerere.rikkahub.data.model.withMediaModel
 import me.rerere.rikkahub.data.model.withRequired
 import me.rerere.rikkahub.data.remote.RemoteFileStore
@@ -140,7 +145,7 @@ class MediaCreationVM(
 
     val selection: StateFlow<MediaCreationModelSelection?> =
         combine(catalog, draft) { models, draft ->
-            models?.find(draft.modelId)
+            models?.find(draft.modelId)?.withImageRoute(draft.params.routeOverride)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val uploadConfigured: StateFlow<Boolean> = settingsStore.settingsFlow
@@ -278,10 +283,11 @@ class MediaCreationVM(
         val capabilities = target.capabilities
         val previous = currentSelection(draft)
         val sameShape = previous?.model?.kind == target.model.kind &&
-            previous.capabilities == target.capabilities && previous.presets() == target.presets()
+            previous.capabilities == target.capabilities && previous.presets() == target.presets() &&
+            previous.imageOptions == target.imageOptions
         draft.copy(
             modelId = target.model.id,
-            params = if (sameShape) draft.params else MediaCreationParams(),
+            params = if (sameShape) draft.params.copy(routeOverride = null) else MediaCreationParams(),
             assets = draft.assets.supportedBy(capabilities),
         )
     }
@@ -431,7 +437,7 @@ class MediaCreationVM(
     }
 
     private fun currentSelection(draft: MediaCreationDraft? = draftState.value): MediaCreationModelSelection? =
-        catalog.value?.find(draft?.modelId)
+        catalog.value?.find(draft?.modelId)?.withImageRoute(draft?.params?.routeOverride)
 
     // 当前模型不满足要求时换一个满足的；这里的要求（首尾帧、视频素材）都只有视频模型能满足
     private suspend fun ensureModel(requirement: (MediaGenerationCapabilities) -> Boolean): Boolean {
@@ -488,9 +494,9 @@ class MediaCreationVM(
     }
 
     /** 用同样的输入和参数再生成一次，作为同一项的新版本。 */
-    fun rerun(record: MediaCreationRecord) {
+    fun rerun(record: MediaCreationRecord, route: ImageGenerationRoute? = null) {
         val target = catalog.value?.resolve(record)
-        if (target == null) {
+        if (target == null || (route != null && target.alternateImageRoute != route)) {
             _events.trySend(
                 MediaCreationEvent.Error(context.getString(R.string.media_model_unavailable))
             )
@@ -500,9 +506,9 @@ class MediaCreationVM(
             MediaCreationSubmission(
                 sessionId = record.sessionId,
                 nodeId = record.nodeId,
-                selection = target,
+                selection = target.withImageRoute(route),
                 prompt = record.prompt,
-                params = record.params,
+                params = if (route == null) record.params else record.params.forImageRoute(route),
                 assets = record.inputs,
             ),
         )

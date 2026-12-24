@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.pages.home
 
+import me.rerere.rikkahub.ui.components.context.CoreAssistantSheet
+import me.rerere.rikkahub.ui.components.context.CorePendingBadge
+import me.rerere.hugeicons.stroke.AiBrain01
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -77,6 +80,8 @@ fun HomePage(vm: HomeVM = koinViewModel()) {
     val settings = LocalSettings.current
     var tab by rememberSaveable { mutableStateOf(HomeTab.Conversations) }
     var showAssistantPicker by rememberSaveable { mutableStateOf(false) }
+    var openCore by rememberSaveable { mutableStateOf(false) }
+    if (openCore) CoreAssistantSheet { openCore = false }
     val generatingIds by vm.generatingIds.collectAsStateWithLifecycle()
     // 宽屏并排时高亮右侧正在显示的会话
     val selectedId = if (isHomeTwoPane()) navController.currentChat?.id else null
@@ -97,6 +102,11 @@ fun HomePage(vm: HomeVM = koinViewModel()) {
                 SectionHeader(
                     title = stringResource(tab.labelRes),
                     actions = {
+                        IconButton(onClick = { openCore = true }) {
+                            BadgedBox(badge = { CorePendingBadge() }) {
+                                Icon(HugeIcons.AiBrain01, "核心助手")
+                            }
+                        }
                         // 新建、排序、删除助手都在原来的助手管理页
                         if (tab == HomeTab.Assistants) {
                             IconButton(onClick = { navController.navigate(Screen.Assistant) }) {

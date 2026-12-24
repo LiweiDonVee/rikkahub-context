@@ -17,13 +17,22 @@ data class ConversationTree(
         generateSequence(tipId?.let(byId::get)) { link -> link.parentId?.let(byId::get) }.toList().asReversed()
 
     fun branchForNode(nodeId: String): ConversationBranchEntity? =
-        branches.firstOrNull { it.active && path(it.tipId).any { link -> link.nodeId == nodeId } }
-            ?: branches.firstOrNull { path(it.tipId).any { link -> link.nodeId == nodeId } }
+        firstBranchMatching { it.nodeId == nodeId }
 
     fun branchForMessage(nodeId: String, messageId: String): ConversationBranchEntity? =
-        branches.sortedByDescending { it.active }.firstOrNull { branch ->
-            path(branch.tipId).any { it.nodeId == nodeId && it.messageId == messageId }
+        firstBranchMatching { it.nodeId == nodeId && it.messageId == messageId }
+
+    private inline fun firstBranchMatching(matches: (ConversationPathEntity) -> Boolean): ConversationBranchEntity? {
+        val seen = hashSetOf<String>()
+        for (branch in branches.sortedByDescending { it.active }) {
+            var link = branch.tipId?.let(byId::get)
+            while (link != null && seen.add(link.id)) {
+                if (matches(link)) return branch
+                link = link.parentId?.let(byId::get)
+            }
         }
+        return null
+    }
 
     /** A shared path is assigned to the active branch first, then to the first stored branch that reaches it. */
     fun preferredBranchesByPath(): Map<String, ConversationBranchEntity> = buildMap {

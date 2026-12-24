@@ -84,7 +84,7 @@ data class TextGenerationParams(
 data class ImageGenerationParams(
     val model: Model,
     val prompt: String,
-    val numOfImages: Int = 1,
+    val numOfImages: Int? = 1,
     val size: String = ImageGenSize.AUTO.value,
     val partialImages: Int = 2,
     val customHeaders: List<CustomHeader> = emptyList(),
@@ -96,11 +96,12 @@ data class ImageEditParams(
     val model: Model,
     val prompt: String,
     val images: List<String>,
-    val numOfImages: Int = 1,
+    val numOfImages: Int? = 1,
     val size: String = ImageGenSize.AUTO.value,
     val partialImages: Int = 2,
     val customHeaders: List<CustomHeader> = emptyList(),
     val customBody: List<CustomBody> = emptyList(),
+    val editImageField: String? = null,
 )
 
 @Serializable

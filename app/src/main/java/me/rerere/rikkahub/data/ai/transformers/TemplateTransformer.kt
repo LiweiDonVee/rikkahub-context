@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.transformers
 
 import io.pebbletemplates.pebble.PebbleEngine
 import io.pebbletemplates.pebble.loader.Loader
+import io.pebbletemplates.pebble.template.PebbleTemplate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import me.rerere.ai.ui.UIMessage
@@ -22,10 +23,31 @@ class TemplateTransformer(
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
-        val template = engine.getTemplate(ctx.assistant.id.toString())
+        // Match AssistantTemplateLoader's live source, including when a chat holds an older
+        // assistant snapshot. The default template is literal passthrough (autoEscaping=false).
+        val live = settingsStore.settingsFlow.value.assistants.firstOrNull { it.id == ctx.assistant.id }
+        if (live?.messageTemplate == "{{ message }}") return messages
+        return render(messages, engine.getTemplate(ctx.assistant.id.toString()))
+    }
+
+    // A draft may not exist in SettingsStore yet. Never put its literal template into the live ID cache.
+    private val draftEngine by lazy {
+        PebbleEngine.Builder().loader(engine.loader).defaultLocale(engine.defaultLocale)
+            .autoEscaping(false).cacheActive(false).build()
+    }
+
+    internal val forDraft = object : InputMessageTransformer {
+        override suspend fun transform(ctx: TransformerContext, messages: List<UIMessage>): List<UIMessage> {
+            val text = ctx.assistant.messageTemplate
+            if (text == "{{ message }}") return messages
+            return render(messages, draftEngine.getLiteralTemplate(text))
+        }
+    }
+
+    private fun render(messages: List<UIMessage>, template: PebbleTemplate): List<UIMessage> {
         val timeZone = TimeZone.currentSystemDefault()
         return messages.map { message ->
-            if (message.isSynthetic) return@map message
+            if (message.isSynthetic || message.parts.none { it is UIMessagePart.Text }) return@map message
 
             // 使用消息本身的发送时间而不是当前时间, 保证多次请求时渲染结果稳定, 不破坏 prompt 缓存
             val createdAt = message.createdAt.toInstant(timeZone).toJavaInstant()
@@ -35,7 +57,8 @@ class TemplateTransformer(
                         is UIMessagePart.Text -> {
                             val result = StringWriter()
                             template.evaluate(
-                                result, mapOf(
+                                result,
+                                mapOf(
                                     "message" to part.text,
                                     "role" to message.role.name.lowercase(),
                                     "time" to createdAt.toLocalTime(),

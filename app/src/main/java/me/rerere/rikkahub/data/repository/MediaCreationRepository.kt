@@ -79,6 +79,32 @@ class MediaCreationRepository(
 
     suspend fun getLatestSession(): MediaCreationSession? = dao.getLatestSession()?.toSession()
 
+    internal suspend fun findSessions(query: String, offset: Int, limit: Int) =
+        dao.findSessions(query, offset, limit).map { it.toSession() }
+
+    internal suspend fun historyPage(id: Uuid, offset: Int, limit: Int) =
+        dao.historyPage(id.toString(), offset, limit).map { it.toRecord() }
+
+    /** Explicit creation must never reuse an empty timeline that already holds the user's draft. */
+    internal suspend fun createIndependentSession(title: String, draft: MediaCreationDraft): MediaCreationSession =
+        MediaCreationSession(title = title, draft = draft).also { dao.insertSession(it.toEntity()) }
+
+    /** Compare against the last persisted draft inside the write transaction, including its selected assets. */
+    internal suspend fun editDraftSession(
+        id: Uuid,
+        edit: (MediaCreationSession) -> MediaCreationSession,
+    ): MediaCreationSession = database.withTransaction {
+        val row = requireNotNull(dao.getSession(id.toString())) { "媒体会话不存在" }
+        // Never replace an unreadable draft with the UI's empty fallback.
+        val draft = runCatching { json.decodeFromString<MediaCreationDraft>(row.draft) }
+            .getOrElse { error("无法读取现有草稿，未保存") }
+        val before = row.toSession(draft)
+        val after = edit(before)
+        if (after.title != before.title) dao.renameSession(row.id, after.title)
+        if (after.draft != before.draft) dao.updateDraft(row.id, json.encodeToString(after.draft))
+        after
+    }
+
     /**
      * 返回一个还没有任何记录的会话：已经有空会话时直接复用，避免攒下一堆空会话。
      */
@@ -173,7 +199,14 @@ class MediaCreationRepository(
      * 把 [record] 写进时间线并选中它：[MediaCreationRecord.nodeId] 对应的项已经存在时成为它的新版本，
      * 否则在时间线末尾另起一项。
      */
-    suspend fun insertRecord(record: MediaCreationRecord) = database.withTransaction {
+    suspend fun insertRecord(
+        record: MediaCreationRecord,
+        initialDraft: MediaCreationDraft? = null,
+    ) = database.withTransaction {
+        // 聊天首次提交时才创建自己的时间线，和第一条记录一起落库，避免占用媒体页的空草稿。
+        if (initialDraft != null && dao.getSession(record.sessionId.toString()) == null) {
+            dao.insertSession(MediaCreationSession(id = record.sessionId, draft = initialDraft).toEntity())
+        }
         val entity = record.toEntity()
         if (dao.getNode(entity.nodeId) == null) {
             dao.insertNode(
@@ -227,10 +260,12 @@ class MediaCreationRepository(
 
     // ---- 映射 ----
 
-    private fun MediaCreationSessionEntity.toSession() = MediaCreationSession(
+    private fun MediaCreationSessionEntity.toSession(
+        decodedDraft: MediaCreationDraft = decodeOrDefault(draft, MediaCreationDraft()),
+    ) = MediaCreationSession(
         id = Uuid.parse(id),
         title = title,
-        draft = decodeOrDefault(draft, MediaCreationDraft()),
+        draft = decodedDraft,
         createAt = Instant.ofEpochMilli(createAt),
         updateAt = Instant.ofEpochMilli(updateAt),
     )

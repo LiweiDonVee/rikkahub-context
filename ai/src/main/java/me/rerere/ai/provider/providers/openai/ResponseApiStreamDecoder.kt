@@ -18,6 +18,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
+import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 
 internal class ResponseApiStreamDecoder : StreamChunkDecoder {
@@ -55,13 +56,13 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             "response.reasoning_summary_text.delta" -> state.reasoningDelta(
                 summaryReasoningId ?: error("item_id not found"),
                 payload["delta"]?.jsonPrimitive?.contentOrNull ?: "",
-                state.reasoningMetadata[itemId],
+                state.metadataFor(requireNotNull(itemId)),
                 ReasoningType.SUMMARY_TEXT,
             )
             "response.reasoning_text.delta" -> state.reasoningDelta(
                 contentReasoningId ?: error("item_id not found"),
                 payload["delta"]?.jsonPrimitive?.contentOrNull ?: "",
-                state.reasoningMetadata[itemId],
+                state.metadataFor(requireNotNull(itemId)),
                 ReasoningType.REASONING_TEXT,
             )
             "response.content_part.added" -> {
@@ -72,16 +73,38 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                     emptyList()
                 }
             }
-            "response.content_part.done", "response.output_text.done" ->
-                state.endText(textId ?: error("item_id not found"))
+            "response.content_part.done", "response.output_text.done" -> {
+                val part = payload["part"]?.jsonObjectOrNull
+                val text = (part?.get("text") ?: payload["text"])?.jsonPrimitive?.contentOrNull
+                when (part?.get("type")?.jsonPrimitive?.contentOrNull) {
+                    "reasoning_text" -> state.reasoningDone(
+                        contentReasoningId ?: return emptyList(),
+                        text,
+                        requireNotNull(itemId),
+                        ReasoningType.REASONING_TEXT,
+                    )
+                    "output_text", null -> state.textDone(textId ?: error("item_id not found"), text)
+                    else -> emptyList()
+                }
+            }
             "response.reasoning_summary_part.added" -> state.startReasoning(
                 summaryReasoningId ?: error("item_id not found"),
-                state.reasoningMetadata[itemId],
+                state.metadataFor(requireNotNull(itemId)),
                 ReasoningType.SUMMARY_TEXT,
             )
             "response.reasoning_summary_part.done",
-            "response.reasoning_summary_text.done",
-            "response.reasoning_text.done" -> emptyList()
+            "response.reasoning_summary_text.done" -> state.reasoningDone(
+                summaryReasoningId ?: return emptyList(),
+                (payload["part"]?.jsonObjectOrNull?.get("text") ?: payload["text"])?.jsonPrimitive?.contentOrNull,
+                requireNotNull(itemId),
+                ReasoningType.SUMMARY_TEXT,
+            )
+            "response.reasoning_text.done" -> state.reasoningDone(
+                contentReasoningId ?: return emptyList(),
+                payload["text"]?.jsonPrimitive?.contentOrNull,
+                requireNotNull(itemId),
+                ReasoningType.REASONING_TEXT,
+            )
             "response.output_item.added" -> {
                 val item = payload["item"]?.jsonObject ?: error("chunk item not found")
                 val type = item["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
@@ -100,10 +123,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                     "function_call_output" -> functionCallOutput(item)
                     "image_generation_call" -> state.startImage(id)
                     "reasoning" -> {
-                        state.reasoningMetadata[id] = OpenAIReasoningMetadata(
-                            reasoningId = id,
-                            encryptedContent = item["encrypted_content"]?.jsonPrimitive?.contentOrNull,
-                        ).toMetadata()
+                        state.metadataFor(id, item["encrypted_content"]?.jsonPrimitive?.contentOrNull)
                         emptyList()
                     }
                     else -> if (isOpenAIServerToolCall(type)) {
@@ -118,14 +138,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 val type = item["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
                 val id = item.itemIdOrCallId() ?: error("chunk id not found")
                 when (type) {
-                    "reasoning" -> {
-                        val metadata = OpenAIReasoningMetadata(
-                            reasoningId = id,
-                            encryptedContent = item["encrypted_content"]?.jsonPrimitive?.contentOrNull,
-                        ).toMetadata()
-                        state.reasoningMetadata[id] = metadata
-                        state.endReasoningItem(id, metadata)
-                    }
+                    "reasoning", "message" -> state.consumeSnapshot(id, item)
                     "image_generation_call" -> buildList {
                         addAll(state.startImage(id))
                         item["result"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotEmpty)?.let {
@@ -213,6 +226,11 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         }
 
         return buildList {
+            response?.get("output")?.jsonArrayOrNull?.forEach { output ->
+                val item = output.jsonObjectOrNull ?: return@forEach
+                val id = item["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                addAll(state.consumeSnapshot(id, item))
+            }
             parseUsage(response?.get("usage") as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             addAll(state.finish(
                 finishReason = finishReason,
@@ -265,7 +283,9 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         val toolCallIdsByItemId = mutableMapOf<String, String>()
         val toolCallIdsByOutputIndex = mutableMapOf<Int, String>()
         val toolIdsWithInput = mutableSetOf<String>()
-        val reasoningMetadata = mutableMapOf<String, JsonObject>()
+        private val reasoningMetadata = mutableMapOf<String, JsonObject>()
+        private val closedReasoningItems = mutableSetOf<String>()
+        private val received = mutableMapOf<String, StringBuilder>()
 
         // 文本 id（item:text:index）到当前 part id。xAI 在服务端工具前后都往同一个 message item 写正文，
         // 中间插进了其他 part 时要另起一段，part 才能按生成顺序排列
@@ -293,7 +313,24 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 add(StreamChunk.TextStart(partId))
             }
         }
-        fun textDelta(id: String, text: String) = startText(id) + StreamChunk.TextDelta(openTexts.getValue(id), text)
+
+        // done、item 和终态可能重复同一份全文。仅补齐已收到前缀之后的内容，不能把修订版拼到原文后。
+        private fun missingSuffix(id: String, text: String?): String {
+            val prefix = received[id] ?: return text.orEmpty()
+            return if (text != null && text.startsWith(prefix)) text.substring(prefix.length) else ""
+        }
+
+        fun textDelta(id: String, text: String): List<StreamChunk> {
+            received.getOrPut(id) { StringBuilder() }.append(text)
+            return startText(id) + StreamChunk.TextDelta(openTexts.getValue(id), text)
+        }
+
+        fun textDone(id: String, text: String?): List<StreamChunk> = buildList {
+            val suffix = missingSuffix(id, text)
+            if (suffix.isNotEmpty()) addAll(textDelta(id, suffix))
+            addAll(endText(id))
+        }
+
         fun endText(id: String): List<StreamChunk> {
             interruptedTextIds.remove(id)
             return listOfNotNull(openTexts.remove(id)?.let(StreamChunk::TextEnd))
@@ -302,6 +339,12 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         // 正文之后追加了新的 part，正文再有内容就得写到新 part 里
         private fun interruptTexts() {
             interruptedTextIds += openTexts.keys
+        }
+
+        fun metadataFor(itemId: String, encrypted: String? = null): JsonObject {
+            if (encrypted == null) reasoningMetadata[itemId]?.let { return it }
+            return OpenAIReasoningMetadata(reasoningId = itemId, encryptedContent = encrypted)
+                .toMetadata().also { reasoningMetadata[itemId] = it }
         }
 
         fun startReasoning(id: String, metadata: JsonObject?, reasoningType: ReasoningType) =
@@ -316,8 +359,45 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             text: String,
             metadata: JsonObject?,
             reasoningType: ReasoningType,
-        ) = startReasoning(id, metadata, reasoningType) +
-            StreamChunk.ReasoningDelta(id, text, metadata, reasoningType)
+        ): List<StreamChunk> {
+            received.getOrPut(id) { StringBuilder() }.append(text)
+            return startReasoning(id, metadata, reasoningType) +
+                StreamChunk.ReasoningDelta(id, text, metadata, reasoningType)
+        }
+
+        fun reasoningDone(id: String, text: String?, itemId: String, type: ReasoningType): List<StreamChunk> {
+            val suffix = missingSuffix(id, text)
+            if (suffix.isEmpty()) return emptyList()
+            return reasoningDelta(id, suffix, metadataFor(itemId), type)
+        }
+
+        fun consumeSnapshot(id: String, item: JsonObject): List<StreamChunk> = buildList {
+            fun readParts(field: String, type: String, emit: (Int, String?) -> Unit) {
+                item[field]?.jsonArrayOrNull?.forEachIndexed { index, element ->
+                    val part = element.jsonObjectOrNull ?: return@forEachIndexed
+                    if (part["type"]?.jsonPrimitive?.contentOrNull == type) {
+                        emit(index, part["text"]?.jsonPrimitive?.contentOrNull)
+                    }
+                }
+            }
+            when (item["type"]?.jsonPrimitive?.contentOrNull) {
+                "message" -> readParts("content", "output_text") { index, text ->
+                    addAll(textDone("$id:text:$index", text))
+                }
+                "reasoning" -> {
+                    if (!closedReasoningItems.add(id)) return@buildList
+                    val metadata = metadataFor(id, item["encrypted_content"]?.jsonPrimitive?.contentOrNull)
+                    readParts("summary", "summary_text") { index, text ->
+                        addAll(reasoningDone("$id:reasoning:summary:$index", text, id, ReasoningType.SUMMARY_TEXT))
+                    }
+                    readParts("content", "reasoning_text") { index, text ->
+                        addAll(reasoningDone("$id:reasoning:content:$index", text, id, ReasoningType.REASONING_TEXT))
+                    }
+                    addAll(endReasoningItem(id, metadata))
+                }
+            }
+        }
+
         fun endReasoning(id: String, metadata: JsonObject?) =
             if (openReasoningIds.remove(id)) listOf(StreamChunk.ReasoningEnd(id, metadata)) else emptyList()
 

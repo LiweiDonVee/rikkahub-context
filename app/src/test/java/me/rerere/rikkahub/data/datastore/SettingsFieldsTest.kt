@@ -8,6 +8,8 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
+import me.rerere.rikkahub.data.ai.coreassistant.CORE_ASSISTANT_ID
+import me.rerere.rikkahub.data.ai.coreassistant.CoreAssistantConfig
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Lorebook
@@ -62,6 +64,15 @@ class SettingsFieldsTest {
         assertEquals("LOW", stored["fast_model_reasoning_level"])
         assertEquals("""[{"id":"00000000-0000-0000-0000-000000000007","name":"tag"}]""", stored["assistant_tags"])
         assertEquals("""{"resultSize":3}""", stored["search_common"])
+    }
+
+    @Test
+    fun existingAssistantDoesNotGainManagementOnUpgrade() {
+        val preferences = mutablePreferencesOf().apply {
+            putSettings(SAMPLE)
+            remove(SettingsStore.CORE_ASSISTANT)
+        }
+        assertEquals(SAMPLE.copy(coreAssistant = CoreAssistantConfig()), preferences.toSettings())
     }
 
     @Test
@@ -141,7 +152,8 @@ private val SAMPLE = Settings(
     autoCompressThreshold = 0.9f,
     assistantId = id(20),
     providers = listOf(ProviderSetting.OpenAI(id = id(31), name = "Provider")),
-    assistants = listOf(Assistant(id = id(20), name = "Assistant")),
+    assistants = listOf(Assistant(id = id(20), name = "Assistant"), Assistant(id = CORE_ASSISTANT_ID)),
+    coreAssistant = CoreAssistantConfig(enabled = true, promptSourceId = id(20)),
     assistantTags = listOf(Tag(id = id(7), name = "tag")),
     searchServices = listOf(
         SearchServiceOptions.BingLocalOptions(id = id(21)),
@@ -200,6 +212,7 @@ private val STORED_KEYS = setOf(
     "providers",
     "select_assistant",
     "assistants",
+    "core_assistant",
     "assistant_tags",
     "search_services",
     "search_common",

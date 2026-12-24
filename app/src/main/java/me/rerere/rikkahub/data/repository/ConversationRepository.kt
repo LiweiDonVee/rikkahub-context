@@ -412,29 +412,33 @@ class ConversationRepository(
             val id = conversation.id.toString()
             val old = previous ?: getConversationById(conversation.id)
             val oldNodes = old?.messageNodes.orEmpty()
-            val indexed = oldNodes.withIndex().associateBy { it.value.id }
+            val nodes = conversation.messageNodes
+            // The common append/edit path keeps every node in place. Index only structural changes.
+            val aligned = oldNodes.size <= nodes.size && oldNodes.indices.all { oldNodes[it].id == nodes[it].id }
+            val indexed = if (aligned) null else oldNodes.withIndex().associateBy { it.value.id }
             val active = branchDAO.active(id)
-            if (old == null || conversationToConversationEntity(old) != conversationToConversationEntity(conversation)) {
-                conversationDAO.update(conversationToConversationEntity(conversation))
+            val entity = conversationToConversationEntity(conversation)
+            if (old == null || old.updateAt != conversation.updateAt || conversationToConversationEntity(old) != entity) {
+                conversationDAO.update(entity)
             }
 
             val writes = mutableListOf<MessageNodeEntity>()
             val indexWrites = mutableListOf<MessageNode>()
             val indexRemovals = mutableSetOf<String>()
-            val currentIds = mutableSetOf<Uuid>()
-            conversation.messageNodes.forEachIndexed { position, node ->
-                currentIds.add(node.id)
-                val before = indexed[node.id]
-                val messagesDiffer = before?.value?.messages != node.messages
-                val selectionChanged = before?.value?.selectIndex != node.selectIndex
+            nodes.forEachIndexed { position, node ->
+                val oldPosition = if (aligned) position else indexed?.get(node.id)?.index
+                val before = oldPosition?.let(oldNodes::getOrNull)
+                if (before === node && oldPosition == position) return@forEachIndexed
+                val messagesDiffer = before?.messages != node.messages
+                val selectionChanged = before?.selectIndex != node.selectIndex
                 val encoded = if (messagesDiffer || selectionChanged) JsonInstant.encodeToString(node.messages) else null
                 val safeMessages = encoded?.replaceLoneSurrogates()
                 // A reloaded node already contains the durable representation.
                 val changedMessages = messagesDiffer && (before == null || safeMessages === encoded ||
-                    safeMessages != encodeSqliteJson(before.value.messages))
+                    safeMessages != encodeSqliteJson(before.messages))
                 if (safeMessages != null && (changedMessages || selectionChanged)) {
                     writes.add(node.toEntity(id, position, safeMessages))
-                } else if (active == null && before != null && before.index != position) {
+                } else if (active == null && before != null && oldPosition != position) {
                     messageNodeDAO.updatePosition(node.id.toString(), position)
                 }
                 if (changedMessages) {
@@ -444,12 +448,15 @@ class ConversationRepository(
             }
             if (writes.isNotEmpty()) messageNodeDAO.insertAll(writes)
 
-            val removed = if (active == null) {
-                oldNodes.filter { it.id !in currentIds }.map { it.id.toString() }
-            } else if (oldNodes !== conversation.messageNodes) {
-                updateBranchPath(active, conversation.messageNodes)
-            } else {
-                emptyList()
+            val removed = when {
+                oldNodes === nodes -> emptyList()
+                active == null && aligned -> emptyList()
+                active == null -> {
+                    val currentIds = nodes.mapTo(HashSet()) { it.id }
+                    oldNodes.filter { it.id !in currentIds }.map { it.id.toString() }
+                }
+                aligned && updateBranchTail(active, oldNodes, nodes) -> emptyList()
+                else -> updateBranchPath(active, nodes)
             }
             removed.chunked(400).forEach { messageNodeDAO.deleteByIds(it) }
             if (removed.isNotEmpty()) deleteNodeFavorites(conversation.id, removed.map { Uuid.parse(it) })
@@ -600,6 +607,37 @@ class ConversationRepository(
         updated
     }
 
+    internal data class MovedContext(val source: Conversation, val target: Conversation, val originalBranch: String)
+
+    /** Both paths advance in one transaction. The old source tip stays reachable, including its files and versions. */
+    internal suspend fun moveContextNodes(
+        sourceId: Uuid,
+        sourceBranch: String?,
+        selected: Set<Uuid>,
+        targetId: Uuid,
+        targetBranch: String?,
+        position: ContextInsertionPosition,
+        nodes: List<MessageNode>,
+        prepare: (Conversation) -> Conversation,
+    ): MovedContext = database.withTransaction {
+        val id = sourceId.toString()
+        val source = if (sourceBranch != null) {
+            switchConversationBranch(sourceId, sourceBranch)
+        } else {
+            check(branchDAO.active(id) == null) { "来源分支已变化，请重新选择" }
+            checkNotNull(getConversationById(sourceId)) { "来源会话已删除" }
+        }
+        val remaining = source.messageNodes.filterNot { it.currentMessage.id in selected }
+        require(selected.isNotEmpty() && source.messageNodes.size - remaining.size == selected.size) { "来源消息已变化" }
+        val original = branchDAO.active(id) ?: seedBranch(id, source.messageNodes)
+        branchDAO.update(original.copy(active = false))
+        branchDAO.insertBranches(listOf(original.copy(id = Uuid.random().toString(), active = true)))
+        val changed = prepare(source.copy(messageNodes = remaining, chatSuggestions = emptyList(), updateAt = Instant.now()))
+        updateConversation(changed, source)
+        val target = insertContextCopy(targetId, targetBranch, position, nodes, prepare)
+        MovedContext(changed.copy(preview = changed.computePreview()), target, original.id)
+    }
+
     internal suspend fun compareBranches(conversationId: Uuid, firstId: String, secondId: String): BranchComparison =
         database.withTransaction {
             require(firstId != secondId)
@@ -681,12 +719,52 @@ class ConversationRepository(
         true
     }
 
+    // A linear chat has an implicit original path. Its first fork must leave that same
+    // path addressable, including for questions that were sent before the fork existed.
+    private fun originalBranchId(id: String) =
+        java.util.UUID.nameUUIDFromBytes("rikka:original-branch:$id".toByteArray()).toString()
+
+    internal suspend fun activeBranchId(conversationId: Uuid): String? = branchDAO.active(conversationId.toString())?.id
+
+    internal suspend fun activeBranchKey(conversationId: Uuid): String? =
+        activeBranchId(conversationId)?.takeUnless { it == originalBranchId(conversationId.toString()) }
+
     private suspend fun seedBranch(id: String, nodes: List<MessageNode>): ConversationBranchEntity {
         val links = buildPath(id, null, nodes)
         branchDAO.insertLinks(links)
-        val branch = ConversationBranchEntity(Uuid.random().toString(), id, links.lastOrNull()?.id, true)
+        val branch = ConversationBranchEntity(originalBranchId(id), id, links.lastOrNull()?.id, true)
         branchDAO.insertBranches(listOf(branch))
         return branch
+    }
+
+    /** The session serializes saves and branch changes. Only reuse its last written path for a stable prefix.
+     * A moved node, another selected version or an earlier label edit goes through full path reconciliation.
+     */
+    private suspend fun updateBranchTail(
+        branch: ConversationBranchEntity,
+        previous: List<MessageNode>,
+        nodes: List<MessageNode>,
+    ): Boolean {
+        val last = previous.lastOrNull() ?: return false
+        val current = nodes[previous.lastIndex].currentMessage
+        if (last.currentMessage.id != current.id) return false
+        for (index in 0 until previous.lastIndex) {
+            val before = previous[index]
+            val after = nodes[index]
+            if (before !== after && before.currentMessage != after.currentMessage) return false
+        }
+        val tip = branch.tipId?.let { branchDAO.link(it) } ?: return false
+        if (tip.conversationId != branch.conversationId || tip.nodeId != last.id.toString() ||
+            tip.messageId != current.id.toString()
+        ) return false
+        val label = current.branchLabel()
+        if (label != tip.label) branchDAO.updateLabel(tip.id, label)
+        if (nodes.size > previous.size) {
+            val suffix = buildPath(branch.conversationId, tip.id, nodes.subList(previous.size, nodes.size))
+            branchDAO.insertLinks(suffix)
+            branchDAO.update(branch.copy(tipId = suffix.last().id))
+        }
+        return true
     }
 
     private suspend fun updateBranchPath(branch: ConversationBranchEntity, nodes: List<MessageNode>): List<String> {
@@ -761,6 +839,23 @@ class ConversationRepository(
             .chunked(500)
             .forEach { favoriteDAO.deleteByRefKeys(it) }
     }
+
+    internal suspend fun latestOtherChat(assistantId: Uuid, except: Uuid?): Conversation? =
+        libraryPage(assistantId, "", 0, 2).firstOrNull { it.id != except?.toString() }?.let(::conversationSummaryToConversation)
+
+    internal suspend fun librarySummaries(ids: Collection<Uuid>): Map<Uuid, Conversation> =
+        ids.map { it.toString() }.chunked(400).flatMap { conversationDAO.summariesByIds(it) }
+            .associate { Uuid.parse(it.id) to conversationSummaryToConversation(it) }
+
+    internal suspend fun libraryPage(
+        assistantId: Uuid?, query: String, offset: Int, limit: Int, folderId: String? = null,
+    ): List<LightConversationEntity> {
+        val escaped = query.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return conversationDAO.libraryPage(assistantId?.toString(), "%$escaped%", offset, limit, folderId)
+    }
+
+    internal suspend fun libraryMessagePage(assistantId: Uuid?, query: String, offset: Int, limit: Int) =
+        messageFtsManager.search(query, assistantIds = assistantId?.let { listOf(it.toString()) }, offset = offset, limit = limit)
 
     suspend fun searchMessages(
         keyword: String,
@@ -854,8 +949,8 @@ class ConversationRepository(
         )
     }
 
-    suspend fun updateConversationAssistant(conversationId: Uuid, assistantId: Uuid) {
-        conversationDAO.updateAssistantId(conversationId.toString(), assistantId.toString())
+    suspend fun updateConversationAssistant(conversationId: Uuid, assistantId: Uuid, folderId: Uuid? = null) {
+        conversationDAO.updateAssistantId(conversationId.toString(), assistantId.toString(), folderId?.toString().orEmpty())
     }
 
     /**
@@ -911,10 +1006,9 @@ class ConversationRepository(
     }
 
     private suspend fun loadMessageNodes(conversationId: String): List<MessageNode> {
-        val favoriteNodeIds = favoriteIds(conversationId)
-
         return database.withTransaction {
             branchDAO.active(conversationId)?.let { return@withTransaction loadPathNodes(conversationId, it.tipId) }
+            val favoriteNodeIds = favoriteIds(conversationId)
             val nodes = mutableListOf<MessageNode>()
             var offset = 0
             val pageSize = 64

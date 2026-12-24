@@ -18,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import me.rerere.ai.registry.ImageGenerationRoute
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Copy01
@@ -50,6 +52,7 @@ import kotlin.uuid.Uuid
 @Composable
 fun ErrorCardsDisplay(
     errors: List<ChatError>,
+    onRetryImageRoute: (Uuid) -> Unit,
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
     modifier: Modifier = Modifier,
@@ -95,6 +98,7 @@ fun ErrorCardsDisplay(
             errors.forEach { error ->
                 ErrorCard(
                     error = error,
+                    onRetryImageRoute = { onRetryImageRoute(error.id) },
                     onDismiss = { onDismissError(error.id) },
                 )
             }
@@ -105,6 +109,7 @@ fun ErrorCardsDisplay(
 @Composable
 fun ErrorCard(
     error: ChatError,
+    onRetryImageRoute: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -114,8 +119,8 @@ fun ErrorCard(
     val checkFastModelSettings = stringResource(R.string.chat_page_check_fast_model_settings)
     val linkColor = MaterialTheme.colorScheme.primary
 
-    // 5 秒后自动消失
-    LaunchedEffect(error.id) {
+    // 有手动重试操作时等待用户处理
+    if (error.imageRetry == null) LaunchedEffect(error.id) {
         delay(5000)
         onDismiss()
     }
@@ -152,6 +157,18 @@ fun ErrorCard(
                     color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
                     overflow = TextOverflow.Ellipsis,
                 )
+                error.imageRetry?.let { retry ->
+                    Text(
+                        text = stringResource(R.string.media_retry_route_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onRetryImageRoute) {
+                        Text(stringResource(when (retry.route) {
+                            ImageGenerationRoute.CHAT -> R.string.media_retry_chat
+                            ImageGenerationRoute.IMAGES -> R.string.media_retry_images
+                        }))
+                    }
+                }
                 if (error.solution == ChatErrorSolution.CheckFastModelSettings) {
                     Text(
                         text = buildAnnotatedString {

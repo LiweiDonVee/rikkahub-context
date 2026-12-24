@@ -48,6 +48,18 @@ interface MediaCreationDAO {
     @Query(
         """
         SELECT s.* FROM media_creation_session s
+        WHERE :query = '' OR instr(lower(s.title), lower(:query)) > 0 OR EXISTS (
+            SELECT 1 FROM media_creation_record r
+            WHERE r.session_id = s.id AND instr(lower(r.prompt), lower(:query)) > 0
+        )
+        ORDER BY s.update_at DESC, s.rowid DESC LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun findSessions(query: String, offset: Int, limit: Int): List<MediaCreationSessionEntity>
+
+    @Query(
+        """
+        SELECT s.* FROM media_creation_session s
         WHERE NOT EXISTS (SELECT 1 FROM media_creation_record r WHERE r.session_id = s.id)
         ORDER BY s.update_at DESC LIMIT 1
         """
@@ -129,6 +141,14 @@ interface MediaCreationDAO {
 
     @Query("SELECT * FROM media_creation_record WHERE session_id = :sessionId")
     suspend fun getRecordsOfSession(sessionId: String): List<MediaCreationRecordEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_creation_record WHERE session_id = :sessionId
+        ORDER BY create_at DESC, rowid DESC LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun historyPage(sessionId: String, offset: Int, limit: Int): List<MediaCreationRecordEntity>
 
     @Query("SELECT * FROM media_creation_record WHERE status IN (:statuses)")
     suspend fun getRecordsByStatus(statuses: List<String>): List<MediaCreationRecordEntity>

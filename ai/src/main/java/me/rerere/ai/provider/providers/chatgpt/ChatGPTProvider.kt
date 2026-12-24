@@ -72,7 +72,7 @@ class ChatGPTProvider(
     private val credentials: AccountCredentialProvider,
 ) : Provider<ProviderSetting.ChatGPT> {
     private val client = client.withAccountAuthenticator(credentials)
-    private val responseAPI = ResponseAPI(this.client)
+    internal val responseAPI = ResponseAPI(this.client)
 
     override suspend fun listModels(providerSetting: ProviderSetting.ChatGPT): List<Model> {
         val request = Request.Builder()

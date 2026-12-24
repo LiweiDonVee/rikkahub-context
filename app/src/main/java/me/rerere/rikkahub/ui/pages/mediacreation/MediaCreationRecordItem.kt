@@ -96,6 +96,10 @@ import me.rerere.rikkahub.data.model.MediaCreationAsset
 import me.rerere.rikkahub.data.model.MediaCreationAssetType
 import me.rerere.rikkahub.data.model.MediaCreationNode
 import me.rerere.rikkahub.data.model.MediaCreationOutput
+import me.rerere.ai.registry.ImageGenerationRoute
+import me.rerere.rikkahub.data.model.alternateImageRoute
+import me.rerere.rikkahub.data.model.isImageRouteRejection
+import me.rerere.rikkahub.data.model.canRequestImageUrl
 import me.rerere.rikkahub.data.model.MediaCreationRecord
 import me.rerere.rikkahub.data.model.MediaCreationStatus
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
@@ -460,6 +464,24 @@ private fun RecordFailure(record: MediaCreationRecord, vm: MediaCreationVM) {
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
+            }
+            if (!cancelled && record.taskId == null && isImageRouteRejection(record.error)) {
+                val catalog by vm.catalog.collectAsStateWithLifecycle()
+                catalog?.resolve(record)?.alternateImageRoute?.let { route ->
+                    Text(
+                        stringResource(R.string.media_retry_route_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    TextButton(onClick = { vm.rerun(record, route) }) {
+                        Text(
+                            stringResource(
+                                if (route == ImageGenerationRoute.CHAT) R.string.media_retry_chat
+                                else R.string.media_retry_images
+                            )
+                        )
+                    }
+                }
             }
             if (!cancelled && record.taskId == null && record.error?.let(::mayRetryByUrl) == true) {
                 val catalog by vm.catalog.collectAsStateWithLifecycle()

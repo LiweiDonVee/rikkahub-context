@@ -333,4 +333,30 @@ class OpenAIMediaGenerationProviderTest {
         assertTrue(error is UnsupportedOperationException)
         assertEquals("openai does not support VIDEO generation", error!!.message)
     }
+
+    @Test
+    fun editReplacesGenerationPathAndUsesSignatureForUpload() = runBlocking {
+        val file = tempFolder.newFile("ref.bin").apply { writeBytes(byteArrayOf(-1, -40, -1, -32)) }
+        val requests = mutableListOf<Request>()
+        val manager = MediaGenerationManager(fakeClient(requests) {
+            jsonResponse(it, """{"data":[{"b64_json":"AAAA"}]}""")
+        })
+        manager.create(
+            setting.copy(
+                baseUrl = "https://example.com/p/v1/images/generations?tenant=t",
+                customHeaders = listOf(MediaGenerationCustomHeader("Content-Type", "application/json")),
+            ),
+            model,
+            MediaGenerationRequest(
+                prompt = "edit",
+                inputs = listOf(MediaGenerationInput.Image(file.path)),
+                editImageField = "image[]",
+            ),
+        ).getOrThrow()
+        val request = requests.single()
+        assertEquals("https://example.com/p/v1/images/edits?tenant=t", request.url.toString())
+        assertNull(request.header("Content-Type"))
+        assertTrue(request.bodyAsString().contains("name=\"image[]\"; filename=\"ref.jpg\""))
+        assertTrue(request.bodyAsString().contains("Content-Type: image/jpeg"))
+    }
 }

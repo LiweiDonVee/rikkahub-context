@@ -26,15 +26,20 @@ import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Setting07
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.ui.components.context.RequestDraft
+import me.rerere.rikkahub.ui.components.context.SystemPromptRequestActions
+import me.rerere.rikkahub.ui.context.LocalSettings
 
 @Composable
 fun ConversationSystemPromptButton(
-    customSystemPrompt: String?,
+    conversation: Conversation,
     onSystemPromptChange: (String?) -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    val customSystemPrompt = conversation.customSystemPrompt
+    var expanded by rememberSaveable(conversation.id.toString()) { mutableStateOf(false) }
     // 提示词可能很大，不放进 saved state 以免触发 TransactionTooLargeException
-    var editText by remember(customSystemPrompt) {
+    var editText by remember(conversation.id, customSystemPrompt) {
         mutableStateOf(customSystemPrompt ?: "")
     }
 
@@ -76,6 +81,23 @@ fun ConversationSystemPromptButton(
                     minLines = 3,
                     maxLines = 8,
                 )
+                val settings = LocalSettings.current
+                SystemPromptRequestActions(
+                    destination = "本会话系统提示词 · 只提取指令，点保存后仅对当前会话生效",
+                    readPrompt = { editText },
+                    onChange = { editText = it },
+                ) { prompt, fragment ->
+                    RequestDraft(
+                        settings = settings,
+                        conversation = conversation.copy(customSystemPrompt = prompt.ifBlank { null }),
+                        fragment = fragment,
+                        history = conversation.currentMessages,
+                        label = "会话提示词",
+                        description = "按当前分支和未保存的会话提示词组装。留空时使用助手的默认提示词。",
+                        startFull = true,
+                        sample = true,
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.align(Alignment.End),

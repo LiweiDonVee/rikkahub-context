@@ -223,12 +223,17 @@ fun UIMessage.toMessageNode(): MessageNode {
  * 模型已经被删除的旧消息无从补起，保持原样。
  */
 fun Conversation.fillModelSnapshots(settings: Settings): Conversation {
-    val models = settings.providers.flatMap { it.models }.associateBy { it.id }
-    val nodes = messageNodes.map { node ->
+    val models by lazy(LazyThreadSafetyMode.NONE) { settings.providers.flatMap { it.models }.associateBy { it.id } }
+    var updated: MutableList<MessageNode>? = null
+    messageNodes.forEachIndexed { index, node ->
+        if (node.messages.none { it.modelSnapshot == null && it.modelId != null }) return@forEachIndexed
         val messages = node.messages.map { it.fillModelSnapshot(models) }
-        if (messages == node.messages) node else node.copy(messages = messages)
+        if (messages != node.messages) {
+            val nodes = updated ?: messageNodes.toMutableList().also { updated = it }
+            nodes[index] = node.copy(messages = messages)
+        }
     }
-    return if (nodes == messageNodes) this else copy(messageNodes = nodes)
+    return updated?.let { copy(messageNodes = it) } ?: this
 }
 
 private fun UIMessage.fillModelSnapshot(models: Map<Uuid, Model>): UIMessage {

@@ -1,8 +1,16 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.ChannelResult
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -130,29 +138,39 @@ internal class AgentLoop(
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
         val stepStart = base.copy(usage = null, generationTimeMs = null)
-        var latest: UIMessage? = null
+        var latest: StreamFrame? = null
         var latestStart: TimeMark? = null
         return try {
             withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                 // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
                 // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
                 val handler = StreamChunkHandler(params.model, toolBatchId)
-                var attempt = stepStart
+                val attempt = StreamFrame(stepStart, handler)
                 var firstChunk: TimeMark? = null
                 var lastPreview: TimeMark? = null
                 var previewedText = false
-                request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
+                val source = request.provider.streamText(request.providerSetting, messages, params)
+                source.collectWithIdlePreview(request.previewInterval) { chunk ->
                     try {
                         val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
-                        attempt = handler.handle(listOf(attempt), chunk).single()
-                        latest = attempt
-                        latestStart = mark
+                        if (chunk != null) {
+                            attempt.accept(chunk, defer = request.previewInterval > Duration.ZERO)
+                            latest = attempt
+                            latestStart = mark
+                        }
                         // TextStart and other progress events can share the frame with the first visible text.
                         val firstText = !previewedText && chunk is StreamChunk.TextDelta && chunk.text.isNotBlank()
-                        if (firstText || lastPreview?.elapsedNow()?.let { it >= request.previewInterval } != false) {
-                            preview(attempt.withStepStats(base, mark.elapsedNow()), newPartsFrom = base.parts.size)
+                        val wait = request.previewInterval - (lastPreview?.elapsedNow() ?: request.previewInterval)
+                        if (chunk == null || firstText || wait <= Duration.ZERO) {
+                            preview(
+                                attempt.snapshot().withStepStats(base, mark.elapsedNow()),
+                                newPartsFrom = base.parts.size
+                            )
                             previewedText = previewedText || firstText
                             lastPreview = TimeSource.Monotonic.markNow()
+                            null
+                        } else {
+                            wait
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -161,7 +179,15 @@ internal class AgentLoop(
                         throw StreamChunkHandlingException(e)
                     }
                 }
-                attempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
+                // A provider can close normally without a final event.
+                val finalFrame = try {
+                    attempt.snapshot()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    throw StreamChunkHandlingException(e)
+                }
+                finalFrame.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
             }
         } catch (e: StreamChunkHandlingException) {
             throw e.cause
@@ -172,7 +198,7 @@ internal class AgentLoop(
                         val saved = runCatching {
                             hooks.interruptedPreview(
                                 hooks.previewStep(
-                                    frame.withStepStats(base, latestStart?.elapsedNow() ?: Duration.ZERO),
+                                    frame.snapshot().withStepStats(base, latestStart?.elapsedNow() ?: Duration.ZERO),
                                     base.parts.size
                                 )
                             )
@@ -279,6 +305,40 @@ internal class AgentLoop(
 
     private suspend fun finish(reason: AgentFinishReason) {
         events.emit(AgentEvent.Finished(checkNotNull(message), reason))
+    }
+}
+
+// If the first text was half a tag, a burst can contain the whole answer before the
+// next preview is due. Flush that pending frame even when the server pauses before DONE.
+// Merging, rendering and emitting remain serialized in the collecting coroutine.
+@OptIn(ExperimentalCoroutinesApi::class)
+private suspend fun Flow<StreamChunk>.collectWithIdlePreview(
+    interval: Duration,
+    consume: suspend (StreamChunk?) -> Duration?,
+) {
+    if (interval == Duration.ZERO) {
+        collect { consume(it) }
+        return
+    }
+    coroutineScope {
+        val input = buffer(0).produceIn(this)
+        var pending: Duration? = null
+        while (true) {
+            val wait = pending
+            val event = if (wait == null) {
+                input.receiveCatching()
+            } else {
+                select<ChannelResult<StreamChunk>?> {
+                    input.onReceiveCatching { it }
+                    onTimeout(wait) { null }
+                }
+            }
+            if (event != null && event.isClosed) {
+                event.exceptionOrNull()?.let { throw it }
+                break
+            }
+            pending = consume(event?.getOrThrow())
+        }
     }
 }
 

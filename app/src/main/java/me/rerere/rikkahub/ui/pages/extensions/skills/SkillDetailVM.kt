@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.ui.pages.extensions.skills
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +16,9 @@ import me.rerere.rikkahub.data.skills.SkillFrontmatterParser
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.data.skills.SkillMetadata
 import me.rerere.rikkahub.data.skills.SkillPaths
+import me.rerere.rikkahub.data.skills.SkillValidator
+import me.rerere.rikkahub.data.skills.registerNewSkill
+import me.rerere.rikkahub.data.skills.validSkillFilePath
 
 data class SkillFile(
     val relativePath: String,
@@ -38,11 +44,15 @@ class SkillDetailVM(
     private val _tree = MutableStateFlow<List<SkillFileNode>>(emptyList())
     val tree = _tree.asStateFlow()
 
-    private val _readOnly = MutableStateFlow(false)
+    private val _readOnly = MutableStateFlow(true)
     val readOnly = _readOnly.asStateFlow()
 
     private var skillName = ""
-    private var skill: SkillMetadata? = null
+    internal var draft by mutableStateOf<SkillDraft?>(null)
+    internal var files by mutableStateOf<List<String>>(emptyList())
+        private set
+    internal var busy by mutableStateOf(false)
+        private set
 
     fun init(name: String) {
         if (skillName == name) return
@@ -53,13 +63,17 @@ class SkillDetailVM(
     fun loadFiles() {
         viewModelScope.launch(Dispatchers.IO) {
             val skill = skillManager.findSkill(skillName) ?: return@launch
-            this@SkillDetailVM.skill = skill
             _readOnly.value = skill.builtin
             val files = skill.skillDir.walkTopDown()
                 .filter { it.isFile }
                 .map { SkillFile(it.relativeTo(skill.skillDir).invariantSeparatorsPath, it.length()) }
                 .toList()
-            _tree.value = buildTree(files, prefix = "")
+            val paths = files.map { it.relativePath }.sorted()
+            val nodes = buildTree(files, prefix = "")
+            withContext(Dispatchers.Main) {
+                this@SkillDetailVM.files = paths
+                _tree.value = nodes
+            }
         }
     }
 
@@ -75,46 +89,112 @@ class SkillDetailVM(
         val fileNodes = direct
             .sortedWith(compareBy({ it.relativePath != "SKILL.md" }, { it.name }))
             .map { SkillFileNode.FileNode(it) }
-        return dirs + fileNodes
+        return fileNodes + dirs
     }
 
-    fun readFile(skillFile: SkillFile): String {
-        val skillDir = skill?.skillDir ?: return ""
-        return SkillPaths.resolveSkillFile(skillDir, skillFile.relativePath)
-            ?.takeIf { it.exists() }
-            ?.readText()
-            .orEmpty()
-    }
-
-    // Returns null on success, error message on failure
-    fun saveFile(relativePath: String, content: String, onResult: (String?) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (_readOnly.value) {
-                withContext(
-                    Dispatchers.Main
-                ) { onResult(context.getString(R.string.skill_detail_page_builtin_readonly)) }
-                return@launch
-            }
-            if (relativePath == "SKILL.md") {
-                val name = SkillFrontmatterParser.parse(content)["name"]
-                if (name != skillName) {
-                    withContext(
-                        Dispatchers.Main
-                    ) { onResult(context.getString(R.string.skill_detail_page_name_change_error, skillName)) }
-                    return@launch
+    internal fun openFile(file: SkillFile, onError: (String) -> Unit) {
+        if (busy || draft != null) return
+        busy = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val skill = requireNotNull(skillManager.findSkill(skillName))
+                    val target = requireNotNull(SkillPaths.resolveSkillFile(skill.skillDir, file.relativePath))
+                    val text = target.readBytes().decodeToString(throwOnInvalidSequence = true)
+                    require('\u0000' !in text) { "仅支持 UTF-8 文本文件。" }
+                    SkillDraft(file.relativePath, text, skill.builtin)
                 }
             }
-            val success = skillManager.saveSkillFile(skillName, relativePath, content)
-            loadFiles()
-            withContext(
-                Dispatchers.Main
-            ) { onResult(if (success) null else context.getString(R.string.skill_detail_page_save_failed)) }
+            busy = false
+            result.onSuccess { draft = it }.onFailure { onError(it.message ?: "无法打开文件") }
+        }
+    }
+
+    internal fun saveFile() {
+        val editor = draft ?: return
+        if (editor.saving || editor.readOnly) return
+        val path = editor.path
+        val content = editor.document()
+        editor.saving = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    synchronized(skillManager) {
+                        val skill = writableSkill()
+                        require(validSkillFilePath(path)) { "请输入有效的相对路径。" }
+                        val target = requireNotNull(SkillPaths.resolveSkillFile(skill.skillDir, path))
+                        require(target == skill.skillDir.canonicalFile.resolve(path)) { "路径指向其他文件。" }
+                        if (editor.newFile) {
+                            require(!target.exists()) { "同名文件或目录已存在，请更换路径。" }
+                        } else {
+                            require(target.isFile && target.readText() == editor.original) {
+                                "文件已在其他位置更改。请复制草稿后重新打开。"
+                            }
+                        }
+                        if (path == "SKILL.md") {
+                            require(SkillValidator.validate(content).getOrThrow() == skillName) {
+                                context.getString(R.string.skill_detail_page_name_change_error, skillName)
+                            }
+                        }
+                        require(!target.resolveSibling(".${target.name}.tmp").exists()) { "临时文件已存在，未覆盖。" }
+                        check(skillManager.saveSkillFile(skillName, path, content)) {
+                            context.getString(R.string.skill_detail_page_save_failed)
+                        }
+                    }
+                }
+            }
+            editor.saving = false
+            result.onSuccess {
+                draft = null
+                loadFiles()
+            }.onFailure { editor.error = it.message ?: context.getString(R.string.skill_detail_page_save_failed) }
+        }
+    }
+
+    private fun writableSkill(): SkillMetadata {
+        val skill = requireNotNull(skillManager.findSkill(skillName))
+        require(!skill.builtin && skill.skillDir.name == skillName) {
+            context.getString(R.string.skill_detail_page_builtin_readonly)
+        }
+        return skill
+    }
+
+    internal fun copyBuiltin(name: String, onResult: (Result<String>) -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val source = requireNotNull(skillManager.findSkill(skillName))
+                    require(source.builtin)
+                    val files = source.skillDir.walkTopDown().filter { it.isFile }.associate {
+                        it.relativeTo(source.skillDir).invariantSeparatorsPath to it.readBytes()
+                    }.toMutableMap()
+                    val raw = files.getValue("SKILL.md").decodeToString()
+                    val fields = SkillFrontmatterParser.parse(raw).toMap() + ("name" to name)
+                    files["SKILL.md"] = SkillFrontmatterParser.compose(
+                        fields,
+                        SkillFrontmatterParser.extractBody(raw),
+                    ).toByteArray()
+                    skillManager.registerNewSkill(files).name
+                }
+            }
+            busy = false
+            onResult(result)
         }
     }
 
     fun deleteFile(skillFile: SkillFile, onResult: (Boolean) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val success = !_readOnly.value && skillManager.deleteSkillFile(skillName, skillFile.relativePath)
+            val path = skillFile.relativePath
+            val success = runCatching {
+                synchronized(skillManager) {
+                    val dir = writableSkill().skillDir
+                    path != "SKILL.md" && validSkillFilePath(path) &&
+                        SkillPaths.resolveSkillFile(dir, path) == dir.canonicalFile.resolve(path) &&
+                        dir.resolve(path).isFile && skillManager.deleteSkillFile(skillName, path)
+                }
+            }.getOrDefault(false)
             if (success) loadFiles()
             withContext(Dispatchers.Main) { onResult(success) }
         }

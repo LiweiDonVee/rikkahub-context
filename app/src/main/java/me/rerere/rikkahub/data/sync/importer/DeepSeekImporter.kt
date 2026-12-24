@@ -26,7 +26,7 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.repository.branchLabel
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.guessMimeTypeFromFileName
-import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.File
 import java.time.Instant
 import java.util.UUID
@@ -34,6 +34,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
+import kotlin.uuid.toKotlinUuid
 import kotlin.time.Instant as KotlinInstant
 
 /** DeepSeek export v3: one JSON file per session, with optional binary attachments. */
@@ -85,7 +86,7 @@ object DeepSeekImporter {
                 val createdAt = session["inserted_at"].instant ?: Instant.EPOCH
                 val updatedAt = session["updated_at"].instant ?: createdAt
 
-                suspend fun parseMessage(id: String): UIMessage {
+                suspend fun parseMessage(id: String, messageId: Uuid): UIMessage {
                     val message = messages.getValue(id)
                     val role = when (message["role"].text) {
                         "USER" -> MessageRole.USER
@@ -170,6 +171,7 @@ object DeepSeekImporter {
                         }
                     }
                     return UIMessage(
+                        id = messageId,
                         role = role,
                         parts = parts,
                         annotations = citations.distinctBy { citation -> citation.url },
@@ -184,20 +186,22 @@ object DeepSeekImporter {
                 validateParents(parents)
                 val identity = "deepseek:session:$sessionId"
                 val conversationId = stableUuid(identity)
+                val conversationKey = conversationId.toString()
                 val known = knownNodes(conversationId)
                 val nodeIds = messages.keys.associateWith { stableUuid("$identity:node:$it") }
                 val nodes = mutableListOf<MessageNode>()
                 val links = messages.map { (id, message) ->
                     currentCoroutineContext().ensureActive()
                     val nodeId = nodeIds.getValue(id)
+                    val nodeKey = nodeId.toString()
                     val messageId = stableUuid("$identity:message:$id")
-                    val parsed = if (nodeId in known) null else parseMessage(id).copy(id = messageId)
+                    val parsed = if (nodeId in known) null else parseMessage(id, messageId)
                     if (parsed != null) nodes.add(MessageNode(id = nodeId, messages = listOf(parsed)))
                     ConversationPathEntity(
-                        id = nodeId.toString(),
-                        conversationId = conversationId.toString(),
+                        id = nodeKey,
+                        conversationId = conversationKey,
                         parentId = parents.getValue(id)?.let { nodeIds.getValue(it).toString() },
-                        nodeId = nodeId.toString(),
+                        nodeId = nodeKey,
                         messageId = messageId.toString(),
                         label = parsed?.branchLabel().orEmpty(),
                         role = message["role"].text.orEmpty(),
@@ -249,18 +253,14 @@ object DeepSeekImporter {
 
     private fun ZipFile.readBytes(entry: ZipEntry): ByteArray {
         require(entry.size <= MAX_ENTRY_SIZE) { "DeepSeek archive entry is too large: ${entry.name}" }
-        return getInputStream(entry).use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            var total = 0
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                total += count
-                require(total <= MAX_ENTRY_SIZE) { "DeepSeek archive entry is too large: ${entry.name}" }
-                output.write(buffer, 0, count)
-            }
-            output.toByteArray()
+        // ZipFile has the uncompressed size from the central directory. Check both
+        // ends of the stream so a malformed entry cannot be silently truncated.
+        require(entry.size >= 0) { "Missing DeepSeek archive entry size: ${entry.name}" }
+        return DataInputStream(getInputStream(entry)).use { input ->
+            val bytes = ByteArray(entry.size.toInt())
+            input.readFully(bytes)
+            require(input.read() == -1) { "Invalid DeepSeek archive entry size: ${entry.name}" }
+            bytes
         }
     }
 
@@ -270,7 +270,7 @@ object DeepSeekImporter {
     private val JsonElement?.instant: Instant?
         get() = text?.let { runCatching { Instant.parse(it) }.getOrNull() }
 
-    private fun stableUuid(value: String): Uuid = Uuid.parse(UUID.nameUUIDFromBytes(value.toByteArray()).toString())
+    private fun stableUuid(value: String): Uuid = UUID.nameUUIDFromBytes(value.toByteArray()).toKotlinUuid()
 }
 
 data class DeepSeekAttachment(val fileName: String, val mimeType: String, val bytes: ByteArray)

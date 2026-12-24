@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.core.net.toUri
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -15,6 +16,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.ChatService
 import org.junit.Assert.*
 import org.junit.Test
@@ -28,6 +30,50 @@ import kotlin.uuid.Uuid
 class ContextPresetIntegrationTest {
     private val service get() = GlobalContext.get().get<ChatService>()
     private val settings get() = GlobalContext.get().get<SettingsStore>()
+
+    @Test fun plainHistoryStillExpandsMacrosDocumentsAndCustomAssistantTemplates() = runBlocking {
+        val previous = settings.awaitLoaded()
+        val factory = GlobalContext.get().get<ChatRequestFactory>()
+        val model = Model(modelId = "template-fixture")
+        val provider = ProviderSetting.OpenAI(name = "Template fixture", baseUrl = "http://127.0.0.1:1/v1", models = listOf(model))
+        val plain = Assistant(name = "Marble", chatModelId = model.id, localTools = emptyList(), systemPrompt = "System {{CHAR}}")
+        val custom = plain.copy(id = Uuid.random(), messageTemplate = "{{ role }}[{{ message }}]")
+        val file = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "template-${Uuid.random()}.txt")
+        file.writeText("document sample")
+        try {
+            settings.update { it.copy(providers = it.providers + provider, assistants = it.assistants + plain + custom) }
+            val current = settings.settingsFlow.first { it.assistants.any { a -> a.id == custom.id } }
+            val literal = UIMessage.user("<kept> & {unknown} 🌿")
+            val macro = UIMessage.user("{{CHAR}} / {model_id} / {{model_id}}")
+            val document = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Document(file.toUri().toString(), file.name)))
+            val input = listOf(literal, macro, document)
+            for (assistant in listOf(plain, custom)) {
+                val conversation = Conversation.ofId(Uuid.random(), assistantId = assistant.id)
+                val turn = factory.createContext(current, conversation)
+                val step = factory.createAgent(turn, input, MutableStateFlow(null)).second.prepareStep(input)
+                val rows = step.messages.associateBy { it.id }
+                fun expected(text: String) = if (assistant == custom) "user[$text]" else text
+                // A plain history still needs the live template and placeholders introduced by the system.
+                val raw = listOf(UIMessage.user("Plain text"))
+                val hook = factory.createAgent(turn, raw, MutableStateFlow(null)).second
+                val prepared = hook.prepareStep(raw).messages
+                assertTrue(prepared.any { it.role == MessageRole.SYSTEM && "System Marble" in it.toText() })
+                assertEquals(expected("Plain text"), prepared.single { it.id == raw.first().id }.toText())
+                val edited = raw.single().copy(parts = listOf(UIMessagePart.Text("Edited {{CHAR}}")))
+                val changed = hook.prepareStep(listOf(edited)).messages.single { it.id == edited.id }
+                assertEquals(expected("Edited Marble"), changed.toText())
+                assertEquals(expected(literal.toText()), rows.getValue(literal.id).toText())
+                assertEquals(expected("Marble / template-fixture / template-fixture"), rows.getValue(macro.id).toText())
+                assertTrue(rows.getValue(document.id).toText().contains("document sample"))
+                assertEquals(document.parts.single(), rows.getValue(document.id).parts.last())
+                assertEquals("{{CHAR}} / {model_id} / {{model_id}}", macro.toText())
+            }
+        } finally {
+            file.delete()
+            settings.update { previous }
+        }
+        Unit
+    }
 
     @Test fun presetsRemainInitialHistoryAndAuthoredThoughtsReachTheOrdinaryFirstSend() = runBlocking {
         val previous = settings.awaitLoaded()

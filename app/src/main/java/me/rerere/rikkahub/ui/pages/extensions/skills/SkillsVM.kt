@@ -2,6 +2,9 @@ package me.rerere.rikkahub.ui.pages.extensions.skills
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +19,7 @@ import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.data.skills.SkillMetadata
 import me.rerere.rikkahub.data.skills.SkillValidationException
 import me.rerere.rikkahub.data.skills.SkillValidator
+import me.rerere.rikkahub.data.skills.registerNewSkill
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
@@ -34,14 +38,10 @@ class SkillsVM(
     private val _invalidSkillDirs = MutableStateFlow<List<InvalidSkillDir>>(emptyList())
     val invalidSkillDirs = _invalidSkillDirs.asStateFlow()
 
-    init {
-        loadSkills()
-    }
+    internal var draft by mutableStateOf<SkillDraft?>(null)
 
-    private fun loadSkills() {
-        viewModelScope.launch(Dispatchers.IO) {
-            refreshSkills()
-        }
+    fun loadSkills() {
+        viewModelScope.launch(Dispatchers.IO) { refreshSkills() }
     }
 
     private fun refreshSkills() {
@@ -56,12 +56,21 @@ class SkillsVM(
         }
     }
 
-    fun saveSkill(name: String, content: String, onResult: (Boolean) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = skillManager.saveSkill(name, content)
-            refreshSkills()
-            withContext(Dispatchers.Main) {
-                onResult(result != null)
+    internal fun createSkill(onCreated: (String) -> Unit) {
+        val editor = draft ?: return
+        if (editor.saving) return
+        editor.saving = true
+        val content = editor.document()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { skillManager.registerNewSkill(mapOf("SKILL.md" to content.toByteArray())) }
+            }
+            editor.saving = false
+            result.onSuccess {
+                draft = null
+                onCreated(it.name)
+            }.onFailure {
+                editor.error = it.message ?: context.getString(R.string.skills_page_save_failed)
             }
         }
     }

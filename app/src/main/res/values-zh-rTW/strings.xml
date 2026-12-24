@@ -239,6 +239,8 @@
   <string name="chat_message_tool_deny_dialog_hint">原因（選填）</string>
   <string name="chat_message_tool_deny_dialog_title">拒絕工具執行</string>
   <string name="chat_message_tool_edit_memory">更新了記憶</string>
+  <string name="chat_message_tool_memory_pending">等待記憶操作結果</string>
+  <string name="chat_message_tool_memory_unchanged">記憶未變更</string>
   <string name="chat_message_tool_get_time">取得時間資訊</string>
   <string name="chat_message_tool_scrape_prefix">爬取網站：%1$s</string>
   <string name="chat_message_tool_scrape_web">爬取網頁</string>

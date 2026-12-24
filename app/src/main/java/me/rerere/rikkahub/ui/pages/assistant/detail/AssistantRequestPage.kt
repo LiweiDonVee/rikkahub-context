@@ -9,12 +9,16 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
@@ -22,7 +26,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.ui.components.context.DraftRequestSheet
+import me.rerere.rikkahub.ui.components.context.RequestDraft
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -78,6 +85,13 @@ internal fun AssistantRequestContent(
             .padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        val settings = LocalSettings.current
+        var inspect by remember(assistant.id) { mutableStateOf<RequestDraft?>(null) }
+        FilledTonalButton(onClick = {
+            inspect = presetRequestDraft(settings, assistant, assistant.presetMessages, assistant.presetMessages, startFull = true)
+        }) { Text("查看完整请求") }
+        inspect?.let { draft -> DraftRequestSheet(draft, onDismiss = { inspect = null }) }
+
         CustomHeaders(
             headers = assistant.customHeaders,
             onUpdate = {

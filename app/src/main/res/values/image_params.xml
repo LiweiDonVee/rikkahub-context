@@ -1,0 +1,24 @@
+<resources>
+    <string name="image_params_quality_entry">质量与参数</string>
+    <string name="image_params_default">沿用服务默认</string>
+    <string name="image_params_basic">常用</string>
+    <string name="image_params_output">输出</string>
+    <string name="image_params_advanced">高级</string>
+    <string name="image_params_quality">质量</string>
+    <string name="image_params_quality_hint">选「默认」时不指定质量。服务可能按质量计费。</string>
+    <string name="image_params_format">输出格式</string>
+    <string name="image_params_compression">压缩值（0–100）</string>
+    <string name="image_params_compression_hint">留空使用默认值</string>
+    <string name="image_params_background">背景</string>
+    <string name="image_params_transparency_hint">透明背景需要 PNG 或 WebP。改选 JPEG 会恢复默认背景。</string>
+    <string name="image_params_complexity">复杂度</string>
+    <string name="image_params_fidelity">参考图保真度</string>
+    <string name="image_params_reference_hint">仅在添加参考图时发送。</string>
+    <string name="image_params_minimal">精简请求</string>
+    <string name="image_params_minimal_hint">接口拒绝参数时可手动开启。只发模型、提示词和素材，保留自定义请求头，跳过可选参数和模型自定义请求体。不会自动重试。</string>
+    <string name="image_params_image_field">参考图字段名</string>
+    <string name="image_params_image_field_hint">默认单图用 image，多图用 image[]。仅当服务要求时修改。</string>
+    <string name="media_retry_route_hint">如果服务使用另一种接口，可保留提示词和参考图重试。新版本使用默认参数，可能另行计费。</string>
+    <string name="media_retry_chat">改用 Chat 重试</string>
+    <string name="media_retry_images">改用 Images 重试</string>
+</resources>

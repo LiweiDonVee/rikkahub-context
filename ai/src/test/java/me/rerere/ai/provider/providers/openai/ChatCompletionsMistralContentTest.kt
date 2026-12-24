@@ -54,7 +54,7 @@ class ChatCompletionsMistralContentTest {
 
     @Test
     fun `string content should still parse as text`() {
-        val parsed = parseChatCompletionsContent(json.parseToJsonElement("\"Hi\""))
-        assertEquals(ChatCompletionsContent("Hi", null), parsed)
+        val message = json.parseToJsonElement("""{"content":"Hi"}""").jsonObject
+        assertEquals(listOf(UIMessagePart.Text("Hi")), parseChatCompletionsContent(message, null))
     }
 }

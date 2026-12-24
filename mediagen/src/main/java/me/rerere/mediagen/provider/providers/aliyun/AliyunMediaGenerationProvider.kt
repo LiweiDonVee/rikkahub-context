@@ -19,6 +19,11 @@ class AliyunMediaGenerationProvider(
     private val image = AliyunImageGeneration(client)
     private val video = AliyunVideoGeneration(client)
 
+    internal fun buildCreateBody(model: MediaGenerationModel, request: MediaGenerationRequest) = when (model.kind) {
+        MediaKind.IMAGE -> image.buildBody(model, request)
+        MediaKind.VIDEO -> video.buildCreateBody(model, request)
+    }
+
     override suspend fun create(
         setting: MediaGenerationProviderSetting.Aliyun,
         model: MediaGenerationModel,

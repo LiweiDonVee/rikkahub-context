@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.ui.components.ai
 
 import android.net.Uri
-import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -105,28 +104,24 @@ internal fun rememberChatAttachmentPickerActions(
             onAttachmentAdded()
         },
     )
-    val imagePickerLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { selectedUris ->
-            if (selectedUris.isNotEmpty()) {
-                Log.d("ImagePickButton", "Selected URIs: $selectedUris")
-                if (!setting.displaySetting.skipCropImage && selectedUris.size == 1) {
-                    launchImageCrop(selectedUris.first())
-                } else {
-                    inputState.addImages(filesManager.createChatFilesByContents(selectedUris))
-                    onAttachmentAdded()
-                }
-            } else {
-                Log.d("ImagePickButton", "No images selected")
-            }
-        }
-
-    val videoPickerLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { selectedUris ->
-            if (selectedUris.isNotEmpty()) {
-                inputState.addVideos(filesManager.createChatFilesByContents(selectedUris))
+    val scope = rememberCoroutineScope()
+    fun importMedia(uris: List<Uri>, video: Boolean) {
+        scope.launch {
+            val files = withContext(Dispatchers.IO) { filesManager.createChatFilesByContents(uris) }
+            if (files.isNotEmpty()) {
+                if (video) inputState.addVideos(files) else inputState.addImages(files)
                 onAttachmentAdded()
             }
         }
+    }
+    val pickImage = rememberAlbumPicker { selectedUris ->
+        if (!setting.displaySetting.skipCropImage && selectedUris.size == 1) {
+            launchImageCrop(selectedUris.first())
+        } else {
+            importMedia(selectedUris, video = false)
+        }
+    }
+    val pickVideo = rememberAlbumPicker(video = true) { importMedia(it, video = true) }
 
     val audioPickerLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { selectedUris ->
@@ -167,7 +162,6 @@ internal fun rememberChatAttachmentPickerActions(
             }
         }
 
-    val scope = rememberCoroutineScope()
     var showSketch by remember { mutableStateOf(false) }
     if (showSketch) {
         SketchDialog(
@@ -184,8 +178,8 @@ internal fun rememberChatAttachmentPickerActions(
 
     return ChatAttachmentPickerActions(
         onTakePicture = onTakePicture,
-        onPickImage = { imagePickerLauncher.launch("image/*") },
-        onPickVideo = { videoPickerLauncher.launch("video/*") },
+        onPickImage = pickImage,
+        onPickVideo = pickVideo,
         onPickAudio = { audioPickerLauncher.launch("audio/*") },
         onPickFile = { filePickerLauncher.launch(arrayOf("*/*")) },
         onSketch = { showSketch = true },

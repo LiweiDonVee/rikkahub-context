@@ -79,9 +79,28 @@ internal val MediaCreationStatus.label: String
 /** 时长的特殊取值：交给模型决定（智能时长）。 */
 internal const val AUTO_DURATION = -1
 
-/** 用户改过的参数，按「比例 · 分辨率 · 时长 · 数量」的顺序列出；都没改时为空。 */
+/** 只列出用户选择的参数；精简模式下省略不发送的可选项。 */
 @Composable
-internal fun MediaCreationParams.summary(kind: MediaKind): List<String> = listOfNotNull(
+internal fun MediaCreationParams.summary(kind: MediaKind): List<String> =
+    if (kind == MediaKind.IMAGE && minimalRequest) {
+        listOfNotNull(stringResource(R.string.image_params_minimal), editImageField?.let { "参考图 $it" })
+    } else {
+        val options = if (kind == MediaKind.IMAGE) {
+            listOfNotNull(
+                quality?.let { if (it == "hd") imageValueLabel(it) else imageValueLabel(it) + "质量" },
+                outputFormat?.let { imageValueLabel(it) },
+                outputCompression?.let { "压缩 $it" },
+                background?.let { imageValueLabel(it) + "背景" },
+                complexity?.let { "复杂度 " + imageValueLabel(it) },
+                inputFidelity?.let { "参考图保真度 " + imageValueLabel(it) },
+                editImageField?.let { "参考图 $it" },
+            )
+        } else emptyList()
+        options + commonSummary(kind) + listOfNotNull(routeOverride?.let { if (it == ImageGenerationRoute.CHAT) "Chat" else "Images" })
+    }
+
+@Composable
+private fun MediaCreationParams.commonSummary(kind: MediaKind): List<String> = listOfNotNull(
     aspectRatio,
     resolution,
     durationSeconds?.let {
@@ -145,7 +164,8 @@ internal data class MediaCreationPresets(
 }
 
 internal fun MediaCreationModelSelection.presets(): MediaCreationPresets = when (this) {
-    is MediaCreationModelSelection.Media -> provider.presets(model.kind)
+    is MediaCreationModelSelection.Media ->
+        if (route == ImageGenerationRoute.CHAT) chatImagePresets() else provider.presets(model.kind)
     is MediaCreationModelSelection.Unified -> adapter?.presets(MediaKind.IMAGE) ?: when (route) {
         ImageGenerationRoute.IMAGES -> imagesPresets()
         ImageGenerationRoute.CHAT -> chatImagePresets()

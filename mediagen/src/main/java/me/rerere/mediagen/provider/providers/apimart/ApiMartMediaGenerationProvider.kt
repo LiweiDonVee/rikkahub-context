@@ -34,6 +34,11 @@ class ApiMartMediaGenerationProvider(
     private val image = ApiMartImageGeneration(client)
     private val video = ApiMartVideoGeneration(client)
 
+    internal fun buildCreateBody(model: MediaGenerationModel, request: MediaGenerationRequest) = when (model.kind) {
+        MediaKind.IMAGE -> image.buildBody(model, request)
+        MediaKind.VIDEO -> video.buildCreateBody(model, request)
+    }
+
     override suspend fun create(
         setting: MediaGenerationProviderSetting.ApiMart,
         model: MediaGenerationModel,

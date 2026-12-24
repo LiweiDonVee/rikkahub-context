@@ -35,6 +35,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,7 +67,6 @@ import me.rerere.rikkahub.data.skills.InvalidSkillDir
 import me.rerere.rikkahub.data.skills.InvalidSkillReason
 import me.rerere.rikkahub.data.skills.SkillMetadata
 import me.rerere.rikkahub.data.skills.SkillValidationError
-import me.rerere.rikkahub.data.skills.SkillValidationException
 import me.rerere.rikkahub.data.skills.SkillValidator
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
@@ -92,7 +92,7 @@ fun SkillsPage() {
     val toaster = LocalToaster.current
     val context = LocalContext.current
     var showImportSheet by rememberSaveable { mutableStateOf(false) }
-    var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(vm) { vm.loadSkills() }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     val invalidSkillDirs by vm.invalidSkillDirs.collectAsStateWithLifecycle()
     var deleteTarget by remember { mutableStateOf<SkillMetadata?>(null) }
@@ -135,7 +135,7 @@ fun SkillsPage() {
         },
         floatingActionButton = {
             FloatingActionButton(onClick = { showImportSheet = true }) {
-                Icon(HugeIcons.Add01, contentDescription = null)
+                Icon(HugeIcons.Add01, contentDescription = stringResource(R.string.skills_page_add_title))
             }
         },
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -229,7 +229,7 @@ fun SkillsPage() {
             onDismiss = { showImportSheet = false },
             onAddManually = {
                 showImportSheet = false
-                showAddDialog = true
+                vm.draft = SkillDraft()
             },
             onImportFromFile = {
                 showImportSheet = false
@@ -249,15 +249,14 @@ fun SkillsPage() {
         )
     }
 
-    if (showAddDialog) {
-        AddSkillDialog(
-            onDismiss = { showAddDialog = false },
-            onConfirm = { name, content ->
-                vm.saveSkill(name, content) { success ->
-                    showAddDialog = false
-                    if (!success) {
-                        toaster.show(context.getString(R.string.skills_page_save_failed))
-                    }
+    vm.draft?.let { draft ->
+        SkillEditorDialog(
+            draft = draft,
+            onDismiss = { vm.draft = null },
+            onSave = {
+                vm.createSkill { name ->
+                    searchQuery = ""
+                    navController.navigate(Screen.SkillDetail(name))
                 }
             },
         )
@@ -482,62 +481,6 @@ private fun SkillImportSheet(
             }
         }
     }
-}
-
-@Composable
-private fun AddSkillDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (name: String, content: String) -> Unit,
-) {
-    var content by rememberSaveable { mutableStateOf("") }
-
-    val validation = remember(content) { SkillValidator.validate(content) }
-    val name = validation.getOrNull()
-    val nameError = content.isNotBlank() && name == null
-    val validationError = (validation.exceptionOrNull() as? SkillValidationException)?.error
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.skills_page_add_title)) },
-        text = {
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it },
-                label = { Text(stringResource(R.string.skills_page_skill_content_label)) },
-                placeholder = {
-                    Text(
-                        "---\nname: my-skill\ndescription: \"...\"\n---\n\n" +
-                            stringResource(R.string.skills_page_skill_body_placeholder),
-                        fontFamily = FontFamily.Monospace,
-                    )
-                },
-                supportingText = {
-                    if (nameError) Text(
-                        validationError?.let { stringResource(it.messageRes, *it.formatArgs) }.orEmpty(),
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    else if (name != null) Text(stringResource(R.string.skills_page_skill_name, name))
-                    else Text(stringResource(R.string.skills_page_paste_hint))
-                },
-                isError = nameError,
-                minLines = 8,
-                maxLines = 14,
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { name?.let { onConfirm(it, content) } },
-                enabled = name != null,
-            ) {
-                Text(stringResource(R.string.skills_page_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        },
-    )
 }
 
 @Composable

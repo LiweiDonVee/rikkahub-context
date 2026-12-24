@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import me.rerere.ai.context.withWebSearchValues
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
@@ -135,6 +136,15 @@ class GoogleToolCombinationTest {
         )
         assertEquals(toolCallPart, serverTool.metadataAs<ServerToolMetadata>()?.call)
         assertEquals(toolResponsePart, serverTool.metadataAs<ServerToolMetadata>()?.result)
+
+        val edited = serverTool.withWebSearchValues(listOf("new query", "new result"))
+        val history = listOf(messages.first(), assistant.copy(parts = listOf(edited)))
+        val replay = invokeBuildContents(history)[1].jsonObject["parts"]!!.jsonArray
+        assertEquals(json.parseToJsonElement(toolCallPart.toString().replace("latest weather", "new query")), replay[0])
+        assertEquals(
+            json.parseToJsonElement(toolResponsePart.toString().replace("weather result", "new result")),
+            replay[1]
+        )
 
         val functionTool = assistant.parts.filterIsInstance<UIMessagePart.Tool>().single()
         assertEquals("function-call-1", functionTool.toolCallId)

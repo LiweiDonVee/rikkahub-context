@@ -27,6 +27,13 @@ abstract class ContextRequestDAO {
     @Query("SELECT * FROM context_request WHERE conversation_id = :conversationId ORDER BY created_at DESC, id DESC")
     internal abstract suspend fun list(conversationId: String): List<ContextRequestEntity>
 
+    @Query(
+        """SELECT id, run_id, response_message_id, protocol, model, created_at,
+            transport_status, generation_status, attempts, response_code, failure_type
+            FROM context_request WHERE conversation_id = :conversationId ORDER BY created_at DESC, id DESC"""
+    )
+    internal abstract fun observeSummaries(conversationId: String): Flow<List<ContextRequestSummary>>
+
     @Query("SELECT * FROM context_request WHERE id = :id")
     abstract suspend fun get(id: String): ContextRequestEntity?
 
@@ -50,6 +57,9 @@ abstract class ContextRequestDAO {
         "SELECT content FROM context_response_body WHERE conversation_id = :conversationId AND run_id = :runId ORDER BY chunk_index"
     )
     internal abstract suspend fun responseChunksForConversation(conversationId: String, runId: String): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM context_response_body WHERE run_id = :runId)")
+    internal abstract suspend fun hasResponse(runId: String): Boolean
 
     @Query("SELECT COUNT(*) FROM context_request WHERE run_id = :runId")
     abstract suspend fun requestCount(runId: String): Int
@@ -79,7 +89,7 @@ abstract class ContextRequestDAO {
 
     @Transaction
     open suspend fun saveResponse(runId: String, conversationId: String, response: String, fileUrls: String) {
-        if (requestCount(runId) > 0 && responseChunks(runId).isEmpty()) {
+        if (requestCount(runId) > 0 && !hasResponse(runId)) {
             insertResponseChunks(response.sqliteTextChunks(ARCHIVE_CHUNK_LENGTH).mapIndexed { index, content ->
                 ContextResponseBodyEntity(
                     runId,

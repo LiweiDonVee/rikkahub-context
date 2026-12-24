@@ -48,6 +48,7 @@ data class Assistant(
     val useGradientBackground: Boolean = false, // 开启后聊天页使用动态渐变背景
     val modeInjectionIds: Set<Uuid> = emptySet(), // 关联的模式注入 ID
     val lorebookIds: Set<Uuid> = emptySet(), // 关联的 Lorebook ID
+    val enableSkillAuthoring: Boolean = false,
     val enabledSkills: Set<String> = emptySet(), // 启用的 skill 名称列表
     val enableTimeReminder: Boolean = false, // 时间间隔提醒注入
     val timeReminderIntervalMinutes: Int = 60, // 时间提醒间隔（分钟，至少 1 分钟）
@@ -146,6 +147,12 @@ enum class InjectionPosition {
 
     @SerialName("at_depth")
     AT_DEPTH, // 在指定深度位置插入（从最新消息往前数）
+
+    @SerialName("after_last_user")
+    AFTER_LAST_USER,
+
+    @SerialName("end_of_chat")
+    END_OF_CHAT,
 }
 
 /**
@@ -179,6 +186,8 @@ sealed class PromptInjection {
         override val content: String = "",
         override val injectDepth: Int = 4,
         override val role: MessageRole = MessageRole.USER,
+        // Empty keeps the existing one-field mode. A sequence is request-only.
+        val sequence: List<ModeMessage> = emptyList(),
     ) : PromptInjection()
 
     /**

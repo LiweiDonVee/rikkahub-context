@@ -179,7 +179,10 @@ class MessageFtsManager(private val database: AppDatabase) {
         // 只搜这些助手的对话，null 表示不限
         assistantIds: Collection<String>? = null,
         conversationId: String? = null,
+        offset: Int = 0,
+        limit: Int = 50,
     ): List<MessageSearchResult> = withContext(Dispatchers.IO) {
+        require(offset >= 0 && limit > 0)
         val results = mutableListOf<MessageSearchResult>()
         if (assistantIds != null && assistantIds.isEmpty()) return@withContext results
         val matchQuery = buildFtsMatchQuery(keyword, ::simpleQuery) ?: return@withContext results
@@ -200,12 +203,13 @@ class MessageFtsManager(private val database: AppDatabase) {
             WHERE message_fts.text MATCH ?
             $assistantFilter
             $conversationFilter
-            ORDER BY ${sort.orderBy}
-            LIMIT 50
+            ORDER BY ${sort.orderBy}, message_fts.rowid
+            LIMIT ? OFFSET ?
             """.trimIndent(),
-            (listOf(matchQuery) + assistantIds.orEmpty() + listOfNotNull(conversationId)).toTypedArray()
+            (listOf<Any>(
+                matchQuery
+            ) + assistantIds.orEmpty() + listOfNotNull(conversationId) + limit + offset).toTypedArray()
         )
-        Log.i(TAG, "search: $keyword")
         cursor.use {
             while (it.moveToNext()) {
                 results.add(

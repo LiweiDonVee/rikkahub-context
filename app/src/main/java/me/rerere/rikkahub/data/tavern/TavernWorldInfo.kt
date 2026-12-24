@@ -562,10 +562,30 @@ object TavernWorldInfo {
             val text = if (caseSensitive) haystack.exact else haystack.folded
             val word = if (caseSensitive) key else key.lowercase(Locale.ROOT)
             return if ((entry.wholeWords ?: settings.matchWholeWords) && word.none(Char::isWhitespace)) {
-                Regex("""(?:^|[^A-Za-z0-9_])${Regex.escape(word)}(?:$|[^A-Za-z0-9_])""").containsMatchIn(text)
+                text.containsWholeWord(word)
             } else {
                 text.contains(word)
             }
+        }
+
+        // World Info only treats ASCII letters, digits and underscores as word characters.
+        private fun Char.isWordChar() = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '_'
+
+        private fun String.containsWholeWord(word: String): Boolean {
+            // Group scoring also receives raw keys. Keep regex semantics for zero-width or split code points.
+            if (word.isEmpty() || word.first().isLowSurrogate() || word.last().isHighSurrogate()) {
+                return Regex("""(?:^|[^A-Za-z0-9_])${Regex.escape(word)}(?:$|[^A-Za-z0-9_])""").containsMatchIn(this)
+            }
+            var start = indexOf(word)
+            while (start >= 0) {
+                val end = start + word.length
+                if ((start == 0 || !this[start - 1].isWordChar()) && (end == length || !this[end].isWordChar())) {
+                    return true
+                }
+                // A rejected occurrence may overlap a valid one, e.g. "b-b" in "xb-b-b".
+                start = indexOf(word, start + 1)
+            }
+            return false
         }
 
         private suspend fun score(entry: Entry, phase: ScanPhase): Int {

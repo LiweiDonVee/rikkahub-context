@@ -10,13 +10,15 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.context.webSearchFields
+import me.rerere.ai.context.withWebSearchValues
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
-import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
@@ -397,6 +399,22 @@ class ClaudeServerToolTest {
             listOf("text", "server_tool_use", "web_search_tool_result", "text"),
             replayedContent?.map { it.jsonObject["type"]?.jsonPrimitive?.content },
         )
+    }
+
+    @Test
+    fun editedWebSearchReplaysContentWithoutReplacingOpaqueFields() {
+        val source = """[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"old","limit":2}},
+            {"type":"web_search_tool_result","tool_use_id":"srv_1","content":[
+            {"type":"web_search_result","title":"old title","url":"https://a.test","encrypted_content":"opaque"}]}]"""
+        val message = provider.parseMessage(json.parseToJsonElement(source).jsonArray)
+        val tool = message.parts.single() as UIMessagePart.ServerTool
+        assertEquals(listOf("old", "old title", "https://a.test"), tool.webSearchFields().map { it.value })
+        val edited = tool.withWebSearchValues(listOf("new", "new title", "https://a.test"))
+        val messages = buildMessages(listOf(UIMessage.user("search"), message.copy(parts = listOf(edited))))
+        val expected = json.parseToJsonElement(source.replace("old", "new")).jsonArray
+        assertEquals(expected, messages.last().jsonObject["content"])
+        assertEquals(expected.last().jsonObject["content"], edited.output)
+        assertEquals("old", tool.webSearchFields().first().value)
     }
 
     private fun buildRequest(

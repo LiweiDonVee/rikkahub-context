@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,14 +23,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.provider.CustomHeader
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.registry.ImageGenerationRoute
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.common.http.ImageResponseException
 import me.rerere.common.http.await
 import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaGenerationOutput
+import me.rerere.mediagen.model.MediaGenerationRequest
 import me.rerere.mediagen.model.MediaGenerationStatus
 import me.rerere.mediagen.model.MediaGenerationTask
 import me.rerere.mediagen.model.MediaKind
@@ -43,21 +48,26 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.MediaCreationFiles
 import me.rerere.rikkahub.data.model.MediaCreationAsset
+import me.rerere.rikkahub.data.model.MediaCreationDraft
 import me.rerere.rikkahub.data.model.MediaCreationModelSelection
 import me.rerere.rikkahub.data.model.MediaCreationOutput
 import me.rerere.rikkahub.data.model.MediaCreationParams
 import me.rerere.rikkahub.data.model.MediaCreationRecord
 import me.rerere.rikkahub.data.model.MediaCreationStatus
 import me.rerere.rikkahub.data.model.buildMediaGenerationRequest
+import me.rerere.rikkahub.data.model.canRequestImageUrl
 import me.rerere.rikkahub.data.model.deriveMediaCreationTitle
 import me.rerere.rikkahub.data.model.mediaModelCatalog
 import me.rerere.rikkahub.data.model.supportedBy
+import me.rerere.rikkahub.data.model.withRequired
 import me.rerere.rikkahub.data.remote.RemoteFileStore
 import me.rerere.rikkahub.data.repository.MediaCreationRepository
+import me.rerere.rikkahub.ui.pages.mediacreation.presets
 import me.rerere.rikkahub.utils.sendNotification
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import java.io.File
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -108,6 +118,38 @@ class MediaCreationService(
      * 新建一条记录并开始生成。提交过程放在应用级作用域里，调用方中途被取消也不会留下半条记录。
      */
     suspend fun submit(submission: MediaCreationSubmission): MediaCreationRecord = inAppScope {
+        enqueue(submission).first
+    }
+
+    /** 聊天等待自己提交的这一版，不跟随媒体页切换版本或重试。 */
+    internal suspend fun submitForChat(submission: MediaCreationSubmission): MediaCreationRecord {
+        val caller = currentCoroutineContext().job
+        caller.ensureActive()
+        // 登记和取得任务句柄必须成对完成，取消不能让已经启动的任务失去归属。
+        val (record, job) = withContext(NonCancellable) {
+            inAppScope { enqueue(submission, caller) }
+        }
+        try {
+            caller.ensureActive()
+            job.join()
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                if (jobs[record.id] === job) {
+                    job.cancelAndJoin()
+                    jobs.remove(record.id, job)
+                    markCancelled(record.id)
+                }
+            }
+            throw e
+        }
+        if (job.isCancelled) throw CancellationException("媒体生成已停止")
+        return repository.getRecord(record.id) ?: error("媒体生成记录已删除")
+    }
+
+    private suspend fun enqueue(
+        submission: MediaCreationSubmission,
+        chatCaller: Job? = null,
+    ): Pair<MediaCreationRecord, Job> {
         val selection = submission.selection
         val capabilities = selection.capabilities
         val recordId = Uuid.random()
@@ -128,7 +170,9 @@ class MediaCreationService(
         val job = register(record.id, record.sessionId)
             ?: error(context.getString(R.string.media_creation_error_task_exists))
         try {
-            repository.insertRecord(record)
+            chatCaller?.ensureActive()
+            val initialDraft = chatCaller?.let { MediaCreationDraft(modelId = selection.model.id) }
+            repository.insertRecord(record, initialDraft)
             repository.updateSession(record.sessionId) { session ->
                 session.copy(
                     title = session.title.ifBlank { deriveMediaCreationTitle(record.prompt) },
@@ -141,8 +185,8 @@ class MediaCreationService(
             withContext(Dispatchers.IO) { repository.recordDir(record.sessionId, record.id).deleteRecursively() }
             throw e
         }
-        job.start()
-        record
+        if (chatCaller == null || chatCaller.isActive) job.start()
+        return record to job
     }
 
     /**
@@ -187,9 +231,11 @@ class MediaCreationService(
      */
     suspend fun cancel(recordId: Uuid) = inAppScope {
         jobs[recordId]?.cancelAndJoin()
-        repository.updateRecord(recordId) { record ->
-            if (record.status.isActive) record.copy(status = MediaCreationStatus.CANCELLED) else record
-        }
+        markCancelled(recordId)
+    }
+
+    private suspend fun markCancelled(recordId: Uuid) = repository.updateRecord(recordId) { record ->
+        if (record.status.isActive) record.copy(status = MediaCreationStatus.CANCELLED) else record
     }
 
     suspend fun deleteRecord(recordId: Uuid) = inAppScope {
@@ -369,34 +415,94 @@ class MediaCreationService(
             .copy(imageDirectory = incoming.takeIf { record.kind == MediaKind.IMAGE })
         // Apply only to this explicit retry. The draft and the shared chat model keep their defaults.
         if (requestUrl) check(selection.canRequestImageUrl) { context.getString(R.string.media_model_unavailable) }
-        if (selection is MediaCreationModelSelection.Unified && setting == null) {
-            val model = if (requestUrl) {
-                selection.original.copy(
-                    customBodies = selection.original.customBodies.filterNot { it.key == "response_format" } +
-                        CustomBody("response_format", JsonPrimitive("url")),
-                )
-            } else {
-                selection.original
-            }
-            return providerManager.createUnifiedImage(selection.provider, model, selection.route, request)
-        }
-        val configured = if (selection is MediaCreationModelSelection.Unified) {
-            request.copy(extraParameters = request.extraParameters.mergeCustomBody(selection.original.customBodies))
-        } else if (requestUrl) {
+        val configured = if (requestUrl) {
             request.copy(
                 extraParameters = JsonObject(request.extraParameters + ("response_format" to JsonPrimitive("url")))
             )
         } else {
             request
         }
-        requireNotNull(setting)
-        return try {
-            manager.create(setting, selection.model, configured).getOrThrow()
-        } catch (e: ImageResponseException) {
-            val secrets = listOf(record.prompt, setting.apiKey) + setting.customHeaders.map { it.value }
-            val failure = e.imageGenerationError(secrets)
-            throw java.io.IOException(listOfNotNull(failure.code, failure.message).joinToString("："), e)
+        return routeRequest(
+            selection,
+            setting,
+            record.params,
+            configured,
+            providerManager::createUnifiedImage
+        ) { target, model, body ->
+            try {
+                manager.create(target, model, body).getOrThrow()
+            } catch (e: ImageResponseException) {
+                val secrets = listOf(record.prompt, target.apiKey) + target.customHeaders.map { it.value }
+                val failure = e.imageGenerationError(secrets)
+                throw java.io.IOException(listOfNotNull(failure.code, failure.message).joinToString("："), e)
+            }
         }
+    }
+
+    /** Build only the initial upload-independent body. No record, key rotation, upload, task or poll. */
+    internal suspend fun previewBody(selection: MediaCreationModelSelection, draft: MediaCreationDraft): RequestBody =
+        withContext(Dispatchers.IO) {
+            val capabilities = selection.capabilities
+            val assets = draft.assets.supportedBy(capabilities)
+            require(assets.isEmpty() || !capabilities.requiresRemoteInputs) { "Remote input URL not available" }
+            val params = draft.params.withRequired(capabilities, selection.presets().defaults).supportedBy(capabilities)
+            val paths = assets.map { repository.resolve(it.path).absolutePath }
+            val request = buildMediaGenerationRequest(draft.prompt.trim(), params, assets, paths, capabilities)
+            val target = when (selection) {
+                is MediaCreationModelSelection.Media -> selection.provider
+                is MediaCreationModelSelection.Unified -> selection.adapter
+            }
+            routeRequest(
+                selection,
+                target,
+                params,
+                request,
+                providerManager::renderUnifiedImageBody,
+                manager::renderCreateBody
+            )
+        }
+
+    /** Actual delivery and inspection must choose the same adapter and model overrides. */
+    private suspend fun <T> routeRequest(
+        selection: MediaCreationModelSelection,
+        setting: MediaGenerationProviderSetting?,
+        params: MediaCreationParams,
+        configured: MediaGenerationRequest,
+        unified: suspend (ProviderSetting, Model, ImageGenerationRoute, MediaGenerationRequest) -> T,
+        dedicated: suspend (MediaGenerationProviderSetting, MediaGenerationModel, MediaGenerationRequest) -> T,
+    ): T {
+        if (selection is MediaCreationModelSelection.Media && selection.route == ImageGenerationRoute.CHAT) {
+            val source = selection.provider as MediaGenerationProviderSetting.OpenAI
+            return unified(
+                ProviderSetting.OpenAI(
+                    id = source.id,
+                    name = source.name,
+                    baseUrl = source.baseUrl,
+                    apiKey = source.apiKey,
+                    customHeaders = source.customHeaders.map { CustomHeader(it.name, it.value) },
+                ),
+                Model(modelId = selection.model.modelId),
+                selection.route,
+                configured,
+            )
+        }
+        if (selection is MediaCreationModelSelection.Unified && setting == null) {
+            val original = selection.original
+            val model = if (params.minimalRequest || params.routeOverride != null) {
+                original.copy(customBodies = emptyList())
+            } else {
+                original
+            }
+            return unified(selection.provider, model, selection.route, configured)
+        }
+        val adapted = if (selection is MediaCreationModelSelection.Unified) {
+            configured.copy(
+                extraParameters = configured.extraParameters.mergeCustomBody(selection.original.customBodies)
+            )
+        } else {
+            configured
+        }
+        return dedicated(requireNotNull(setting), selection.model, adapted)
     }
 
     /**

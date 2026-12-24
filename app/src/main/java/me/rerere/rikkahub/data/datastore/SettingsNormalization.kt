@@ -56,6 +56,7 @@ internal fun Settings.withoutInvalidReferences(): Settings {
     val validModelIds by lazy { settings.providers.flatMap { it.models }.mapTo(HashSet()) { it.id } }
     val asrProviders = settings.asrProviders.distinctBy { it.id }
     return settings.copy(
+        coreAssistant = settings.coreAssistant.normalized(settings.assistants),
         // 选中的助手被删除后改选第一个，避免直接读 assistantId 的地方拿到失效的 ID
         assistantId = settings.assistantId
             .takeIf { id -> settings.assistants.any { it.id == id } }

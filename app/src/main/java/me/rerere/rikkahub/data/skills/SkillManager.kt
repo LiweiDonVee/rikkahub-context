@@ -174,7 +174,12 @@ class SkillManager(
         }
     }
 
-    fun saveSkillFileBytesAtomically(skillName: String, files: Map<String, ByteArray>): Boolean {
+    @Synchronized
+    fun saveSkillFileBytesAtomically(
+        skillName: String,
+        files: Map<String, ByteArray>,
+        replaceExisting: Boolean = true,
+    ): Boolean {
         val skillMd = files["SKILL.md"] ?: return false
         // 目录名必须和 SKILL.md 的 name 一致，否则之后按名字找不到目录
         if (SkillValidator.validate(skillMd.toString(Charsets.UTF_8)).getOrNull() != skillName) {
@@ -195,6 +200,12 @@ class SkillManager(
 
             if (!stagingDir.resolve("SKILL.md").exists()) return false
 
+            if (!replaceExisting) {
+                // Recheck at promotion. This also protects a draft approved after a
+                // same-name skill was installed in another conversation.
+                java.nio.file.Files.move(stagingDir.toPath(), targetDir.toPath())
+                return true
+            }
             if (targetDir.exists()) {
                 backupDir = createTempSkillDir(skillsDir, skillName, "backup") ?: return false
                 if (!targetDir.renameTo(backupDir)) return false

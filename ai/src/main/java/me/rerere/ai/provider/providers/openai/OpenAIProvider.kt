@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -15,6 +16,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import me.rerere.ai.provider.CustomBody
+import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.EmbeddingGenerationParams
 import me.rerere.ai.provider.EmbeddingGenerationResult
 import me.rerere.ai.provider.ImageEditParams
@@ -36,12 +39,16 @@ import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.common.http.await
+import me.rerere.common.http.openAIImageEditBody
+import me.rerere.common.http.openAIImageMimeType
+import me.rerere.common.http.openAIImageSize
+import me.rerere.common.http.openAIImageUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import kotlin.io.encoding.Base64
@@ -54,7 +61,7 @@ class OpenAIProvider(
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
 
     internal val chatCompletionsAPI = ChatCompletionsAPI(client = client, keyRoulette = keyRoulette)
-    private val responseAPI = ResponseAPI(client = client, keyRoulette = keyRoulette)
+    internal val responseAPI = ResponseAPI(client = client, keyRoulette = keyRoulette)
 
     override suspend fun listModels(providerSetting: ProviderSetting.OpenAI): List<Model> =
         withContext(Dispatchers.IO) {
@@ -194,34 +201,57 @@ class OpenAIProvider(
     internal suspend fun buildImageGenerationRequest(
         providerSetting: ProviderSetting.OpenAI,
         params: ImageGenerationParams,
-    ): Request {
-        val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+    ): Request = imageRequest(providerSetting, params.customHeaders, buildImageGenerationBody(providerSetting, params))
 
-        val requestBody = json.encodeToString(
-            buildJsonObject {
-                put("model", params.model.modelId)
-                put("prompt", params.prompt)
-                put("n", params.numOfImages)
-
-                // 只匹配 x.ai 本身及其子域名，避免 "xxx-max.ai" 之类的中转域名被误判
-                val host = providerSetting.baseUrl.toHttpUrlOrNull()?.host?.lowercase()
-                val isGrok = host == "x.ai" || host?.endsWith(".x.ai") == true ||
-                    params.model.modelId.contains("grok", ignoreCase = true)
-
-                if (params.size.isNotBlank() && !params.size.equals("auto", ignoreCase = true) && !isGrok) {
-                    put("size", params.size)
-                }
-            }
-                .mergeCustomBody(params.customBody)
+    internal fun buildImageGenerationBody(
+        providerSetting: ProviderSetting.OpenAI,
+        params: ImageGenerationParams,
+    ): RequestBody {
+        val fields = imageFields(
+            providerSetting,
+            params.model,
+            params.prompt,
+            params.numOfImages,
+            params.size,
+            params.customBody
         )
+        return fields.asImageJson()
+    }
 
+    private fun imageFields(
+        setting: ProviderSetting.OpenAI,
+        model: Model,
+        prompt: String,
+        count: Int?,
+        size: String,
+        customBody: List<CustomBody>,
+    ): JsonObject {
+        val fields = buildJsonObject {
+            put("model", model.modelId)
+            put("prompt", prompt)
+            count?.let { put("n", it) }
+            openAIImageSize(setting.baseUrl, model.modelId, size)?.let { put("size", it) }
+        }.mergeCustomBody(customBody)
+        return if (count == null) JsonObject(fields - "n") else fields
+    }
+
+    private fun JsonObject.asImageJson() =
+        json.encodeToString(this).toRequestBody("application/json".toMediaType())
+
+    private fun imageRequest(
+        setting: ProviderSetting.OpenAI,
+        customHeaders: List<CustomHeader>,
+        body: RequestBody,
+    ): Request {
+        val headers = setting.mergeCustomHeaders(customHeaders)
+        val auth = headers["Authorization"] ?: "Bearer ${keyRoulette.next(setting.apiKey, setting.id.toString())}"
         return Request.Builder()
-            .url("${providerSetting.baseUrl.trimEnd('/')}/images/generations")
-            .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
-            .addHeader("Authorization", "Bearer $key")
-            .addHeader("Content-Type", "application/json")
-            .post(requestBody.toRequestBody("application/json".toMediaType()))
-            .configureReferHeaders(providerSetting.baseUrl)
+            .url(openAIImageUrl(setting.baseUrl, edit = body is MultipartBody))
+            .headers(headers)
+            .header("Authorization", auth)
+            .header("Content-Type", body.contentType().toString())
+            .post(body)
+            .configureReferHeaders(setting.baseUrl)
             .build()
     }
 
@@ -251,99 +281,43 @@ class OpenAIProvider(
     internal suspend fun buildImageEditRequest(
         providerSetting: ProviderSetting.OpenAI,
         params: ImageEditParams,
-    ): Request {
-        val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
-
-        // OpenRouter 没有 /images/edits，参考图通过图像生成接口的 input_references 传入
-        if (providerSetting.baseUrl.toHttpUrlOrNull()?.host?.lowercase() == "openrouter.ai") {
-            return buildEditWithInputReferences(providerSetting, params, key)
-        }
-
-        val bodyBuilder = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("model", params.model.modelId)
-            .addFormDataPart("prompt", params.prompt)
-            .addFormDataPart("n", params.numOfImages.toString())
-        if (params.size.isNotBlank()) {
-            bodyBuilder.addFormDataPart("size", params.size)
-        }
-
-        val imageFieldName = if (params.images.size == 1) "image" else "image[]"
-        params.images.forEach { path ->
-            val imageFile = File(path)
-            require(imageFile.exists()) {
-                "Image file does not exist: $path"
-            }
-            require(imageFile.extension.lowercase() in SUPPORTED_EDIT_IMAGE_EXTENSIONS) {
-                "Unsupported image file type for OpenAI edit: ${imageFile.extension}"
-            }
-            bodyBuilder.addFormDataPart(
-                imageFieldName,
-                imageFile.name,
-                imageFile.asRequestBody(imageFile.imageMediaType().toMediaType())
-            )
-        }
-
-        params.customBody.forEach { customBody ->
-            val value = when (val element = customBody.value) {
-                is JsonPrimitive -> element.contentOrNull ?: element.toString()
-                else -> element.toString()
-            }
-            bodyBuilder.addFormDataPart(customBody.key, value)
-        }
-
-        return Request.Builder()
-            .url("${providerSetting.baseUrl.trimEnd('/')}/images/edits")
-            .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
-            .addHeader("Authorization", "Bearer $key")
-            .post(bodyBuilder.build())
-            .configureReferHeaders(providerSetting.baseUrl)
-            .build()
-    }
+    ): Request = imageRequest(providerSetting, params.customHeaders, buildImageEditBody(providerSetting, params))
 
     @OptIn(ExperimentalEncodingApi::class)
-    private fun buildEditWithInputReferences(
+    internal fun buildImageEditBody(
         providerSetting: ProviderSetting.OpenAI,
         params: ImageEditParams,
-        key: String,
-    ): Request {
-        val requestBody = json.encodeToString(
-            buildJsonObject {
-                put("model", params.model.modelId)
-                put("prompt", params.prompt)
-                put("n", params.numOfImages)
-                if (params.size.isNotBlank() && !params.size.equals("auto", ignoreCase = true)) {
-                    put("size", params.size)
-                }
+    ): RequestBody {
+        val fields = imageFields(
+            providerSetting,
+            params.model,
+            params.prompt,
+            params.numOfImages,
+            params.size,
+            params.customBody
+        )
+        val files = params.images.map { File(it) }
+        require(files.isNotEmpty()) { "At least one image is required" }
+        // OpenRouter 没有 /images/edits，参考图通过图像生成接口的 input_references 传入
+        if (providerSetting.baseUrl.toHttpUrlOrNull()?.host == "openrouter.ai") {
+            val body = buildJsonObject {
+                fields.forEach { (key, value) -> put(key, value) }
                 putJsonArray("input_references") {
-                    params.images.forEach { path ->
-                        val imageFile = File(path)
-                        require(imageFile.exists()) {
-                            "Image file does not exist: $path"
-                        }
+                    files.forEach { file ->
+                        val mime = file.openAIImageMimeType() ?: "image/png"
                         addJsonObject {
                             put("type", "image_url")
                             putJsonObject("image_url") {
-                                put(
-                                    "url",
-                                    "data:${imageFile.imageMediaType()};base64,${Base64.encode(imageFile.readBytes())}"
-                                )
+                                put("url", "data:$mime;base64,${Base64.encode(file.readBytes())}")
                             }
                         }
                     }
                 }
             }
-                .mergeCustomBody(params.customBody)
-        )
+            return body.asImageJson()
+        }
 
-        return Request.Builder()
-            .url("${providerSetting.baseUrl.trimEnd('/')}/images/generations")
-            .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
-            .addHeader("Authorization", "Bearer $key")
-            .addHeader("Content-Type", "application/json")
-            .post(requestBody.toRequestBody("application/json".toMediaType()))
-            .configureReferHeaders(providerSetting.baseUrl)
-            .build()
+        return openAIImageEditBody(fields, files, params.editImageField)
     }
 
     private suspend fun parseImageResponse(bodyStr: String): List<ImageGenerationItem> {
@@ -394,19 +368,9 @@ class OpenAIProvider(
         )
     }
 
-    private fun File.imageMediaType(): String = when (extension.lowercase()) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "webp" -> "image/webp"
-        else -> "image/png"
-    }
-
     private fun String.toImageMimeType(): String = when (lowercase()) {
         "jpg", "jpeg" -> "image/jpeg"
         "webp" -> "image/webp"
         else -> "image/png"
-    }
-
-    companion object {
-        private val SUPPORTED_EDIT_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
     }
 }

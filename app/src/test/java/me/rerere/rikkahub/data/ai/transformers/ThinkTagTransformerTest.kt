@@ -1,10 +1,14 @@
 package me.rerere.rikkahub.data.ai.transformers
 
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.time.Instant
 
@@ -81,6 +85,98 @@ class ThinkTagTransformerTest {
 
         assertEquals(now, finishedResult.parts.filterIsInstance<UIMessagePart.Reasoning>().single().finishedAt)
     }
+
+    @Test
+    fun mixedNativeAndTaggedPartsAreParsedExactlyOnce() {
+        val metadata = buildJsonObject { put("signature", JsonPrimitive("opaque")) }
+        val native = UIMessagePart.Reasoning("native", metadata = metadata)
+        val raw = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                native,
+                UIMessagePart.Text("\uFEFF  <Th"),
+                UIMessagePart.Text("InK>native</ThInK>\n<Thinking>extra</thin"),
+                UIMessagePart.Text("king>answer", metadata),
+            ),
+        )
+        val parsed = listOf(raw).transformThinkTags(now, generationFinished = true).single()
+        assertSame(native, parsed.parts.first())
+        assertEquals(listOf("native", "extra"), parsed.thoughts())
+        assertEquals(
+            listOf(UIMessagePart.Text("answer", metadata)),
+            parsed.parts.filterIsInstance<UIMessagePart.Text>()
+        )
+        assertEquals(parsed, listOf(parsed).transformThinkTags(now, generationFinished = true).single())
+    }
+
+    @Test
+    fun streamingNeverDisplaysPartialTagMarkers() {
+        val input = "<think>plan</think>reply"
+        for (end in 1..input.length) {
+            val frame = listOf(UIMessage.assistant(input.take(end))).transformThinkTags(now, false).single()
+            assertTrue(frame.parts.filterIsInstance<UIMessagePart.Text>().all { it.text in "reply" })
+            assertTrue(frame.thoughts().all { it in "plan" })
+        }
+        assertEquals("<thi", transform("<thi").toText())
+    }
+
+    @Test
+    fun closingOnlySeparatorsAndRepeatedBlocks() {
+        val result = transform("plan\n</think>\nanswer")
+        assertEquals(listOf("plan"), result.thoughts())
+        assertEquals("answer", result.toText().trim())
+        assertEquals(listOf("one", "two"), transform("<think>one</think>\n<think>two</think>A").thoughts())
+        assertEquals("answer", transform("</think>answer").toText().trim())
+        assertEquals(listOf("plan"), transform("plan</think>answer").thoughts())
+    }
+
+    @Test
+    fun codeAndLiteralMentionsAreNotControlTags() {
+        for (body in listOf(
+            "Use </think> in documentation.",
+            "The final tag is </think>",
+            "The final tag is </think>\nFollowed by a newline.",
+            "A <thing> example.",
+            "An example <think>example</think> remains visible.",
+            "Example:\n```xml\n</think>\n```",
+            "Here is `</think>`\nanswer",
+            "\\</think>answer",
+            "Here is my plan.\n\nFinal answer",
+        )) {
+            assertEquals(body, transform(body).toText())
+        }
+        assertEquals(
+            listOf("keep `</think>` as a literal"),
+            transform("<think>keep `</think>` as a literal</think>A").thoughts()
+        )
+    }
+
+    @Test
+    fun repeatedWrapperAtTheBoundaryDoesNotLeak() {
+        val result = transform("<think><think>inner</think></think>body")
+        assertEquals(listOf("inner"), result.thoughts())
+        assertEquals("body", result.toText().trim())
+        val unwrapped = transform("<think>inner</think></think>body")
+        assertEquals(listOf("inner"), unwrapped.thoughts())
+        assertEquals("body", unwrapped.toText().trim())
+    }
+
+    @Test
+    fun noParsingAcrossToolOrOtherRoles() {
+        val tool = UIMessagePart.Tool("id", "name", "{}")
+        val raw = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("<think>first"), tool, UIMessagePart.Text("second</think>answer")),
+        )
+        val result = listOf(raw).transformThinkTags(now, true).single()
+        assertEquals(listOf("first"), result.thoughts())
+        assertSame(tool, result.parts.first { it is UIMessagePart.Tool })
+        assertEquals("second</think>answer", (result.parts.last() as UIMessagePart.Text).text)
+        val user = UIMessage.user("<think>literal</think>")
+        assertSame(user, listOf(user).transformThinkTags(now, true).single())
+    }
+
+    private fun UIMessage.thoughts() = parts.filterIsInstance<UIMessagePart.Reasoning>().map { it.reasoning }
 
     private fun transform(text: String): UIMessage {
         val message = UIMessage.assistant(text)

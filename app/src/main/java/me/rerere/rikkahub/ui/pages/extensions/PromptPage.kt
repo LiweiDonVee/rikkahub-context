@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,6 +32,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
@@ -78,6 +80,8 @@ import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.Book01
 import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.hugeicons.stroke.Code
+import me.rerere.ai.ui.UIMessage
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Download01
 import me.rerere.hugeicons.stroke.FileDownload
@@ -89,10 +93,24 @@ import me.rerere.rikkahub.data.export.LorebookSerializer
 import me.rerere.rikkahub.data.export.ModeInjectionSerializer
 import me.rerere.rikkahub.ui.hooks.rememberExporter
 import me.rerere.rikkahub.ui.hooks.rememberImporter
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.toModeMessage
+import me.rerere.rikkahub.data.model.toEditorMessage
+import me.rerere.rikkahub.data.ai.withImportedImages
+import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.ui.components.context.RequestDraft
+import me.rerere.rikkahub.ui.components.context.DraftRequestSheet
+import me.rerere.rikkahub.ui.components.context.RawRequestImportSheet
+import me.rerere.rikkahub.ui.context.LocalSettings
+import org.koin.compose.koinInject
 import me.rerere.rikkahub.data.model.InjectionPosition
 import me.rerere.rikkahub.data.model.Lorebook
+import me.rerere.rikkahub.data.model.ModeMessage
+import me.rerere.rikkahub.data.model.ModePart
 import me.rerere.rikkahub.data.model.PromptInjection
+import me.rerere.rikkahub.data.model.modeSequenceError
 import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
+import me.rerere.rikkahub.ui.components.context.ContextPicker
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
@@ -408,6 +426,77 @@ private fun ModeInjectionEditSheet(
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
     val scope = rememberCoroutineScope()
 
+    var structured by remember(injection.id) { mutableStateOf(injection.sequence.isNotEmpty()) }
+    var preview by remember { mutableStateOf(false) }
+    var discardSequence by remember { mutableStateOf(false) }
+    var edit by remember(injection.id) { mutableStateOf<ModeEdit?>(null) }
+    var positionChosen by remember(injection.id) { mutableStateOf(false) }
+    var importing by remember(injection.id) { mutableStateOf<Conversation?>(null) }
+    val source = rememberModeToolSource()
+    val files = rememberModeDraftFiles()
+    val storage: FilesManager = koinInject()
+    val currentSettings = LocalSettings.current
+    var rawInput by remember(injection.id) { mutableStateOf<String?>(null) }
+    var inspect by remember(injection.id) { mutableStateOf<RequestDraft?>(null) }
+
+    fun rows() = injection.sequence.ifEmpty {
+        listOf(if (injection.content.isBlank()) ModeMessage() else ModeMessage(
+            role = if (injection.position.usesStandaloneMessage()) injection.role else MessageRole.SYSTEM,
+            parts = listOf(ModePart(text = injection.content))
+        ))
+    }
+
+    fun pickTool(picker: ContextPicker) {
+        val current = rows()
+        val next = if (current.last().role == MessageRole.ASSISTANT) current else current + ModeMessage()
+        edit = ModeEdit(next, next.lastIndex, picker = picker)
+    }
+
+    fun withRows(updated: List<ModeMessage>): PromptInjection.ModeInjection {
+        val blank = injection.content.isBlank() && injection.sequence.isEmpty()
+        val position = if (blank && !positionChosen && injection.position == InjectionPosition.AFTER_SYSTEM_PROMPT) {
+            InjectionPosition.AFTER_LAST_USER
+        } else injection.position
+        val name = injection.name.ifBlank {
+            updated.asSequence().flatMap { it.parts }.firstOrNull { it.toolName.isNotBlank() }?.toolName.orEmpty()
+        }
+        return injection.copy(name = name, sequence = updated, position = position)
+    }
+
+    fun applyRows(updated: List<ModeMessage>) {
+        structured = true
+        onEdit(withRows(updated))
+    }
+
+    suspend fun importRows(messages: List<UIMessage>, replace: Boolean) {
+        storage.withImportedImages(messages) { prepared, staged ->
+            val added = prepared.map { it.toModeMessage() }
+            modeSequenceError(added)?.let { error(it) }
+            val existing = rows().takeUnless { replace || it == listOf(ModeMessage()) }.orEmpty()
+            applyRows(existing + added)
+            files.created.addAll(staged)
+            rawInput = null
+        }
+    }
+
+    val error = if (structured) modeSequenceError(injection.sequence) else null
+    if (preview) {
+        ModeSequencePreview(injection, getPositionLabel(injection.position)) { preview = false }
+    }
+    if (discardSequence) {
+        AlertDialog(
+            onDismissRequest = { discardSequence = false },
+            title = { Text("只保存单段文本？") },
+            text = { Text("这会移除已编排的消息、思考和工具记录。返回后可切换到消息序列继续编辑。") },
+            dismissButton = { TextButton(onClick = { discardSequence = false }) { Text("返回") } },
+            confirmButton = {
+                Button(onClick = {
+                    onEdit(injection.copy(sequence = emptyList()))
+                    onConfirm()
+                }) { Text("只保留文本") }
+            }
+        )
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -449,6 +538,61 @@ private fun ModeInjectionEditSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                ConnectedChoiceButtons(
+                    options = listOf(false, true),
+                    selected = structured,
+                    onSelect = { useSequence ->
+                        structured = useSequence
+                        if (useSequence && injection.sequence.isEmpty()) {
+                            applyRows(rows())
+                        }
+                    }
+                ) { option, selected ->
+                    ConnectedChoiceLabel(if (option) "消息序列" else "单段文本", selected)
+                }
+
+                ModeToolSourcePicker(source) { importing = it }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(enabled = source.ready, onClick = { pickTool(ContextPicker.Tool) }) {
+                        Icon(HugeIcons.MagicWand01, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("选择工具")
+                    }
+                    TextButton(enabled = source.ready, onClick = { pickTool(ContextPicker.Skill) }) {
+                        Text("Skill 与参考资料")
+                    }
+                    TextButton(onClick = { pickTool(ContextPicker.NewSearch) }) {
+                        Text("网页搜索")
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { rawInput = "" }) {
+                        Icon(HugeIcons.Code, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导入原始请求")
+                    }
+                    TextButton(
+                        enabled = source.ready && error == null && (structured || injection.content.isNotBlank()),
+                        onClick = {
+                            val active = if (structured) injection else injection.copy(sequence = emptyList())
+                            val fragment = if (structured) injection.sequence else listOf(ModeMessage(
+                                role = if (injection.position.usesStandaloneMessage()) injection.role else MessageRole.SYSTEM,
+                                parts = listOf(ModePart(text = injection.content)),
+                            ))
+                            inspect = source.requestDraft(currentSettings, active, fragment.map { it.toEditorMessage() })
+                        }
+                    ) { Text("查看请求") }
+                }
+                if (injection.sequence.isEmpty() || injection.sequence == listOf(ModeMessage())) {
+                    ModeExampleButton {
+                        structured = true
+                        onEdit(injection.copy(
+                            name = injection.name.ifBlank { "并行查阅示例" },
+                            position = InjectionPosition.AFTER_LAST_USER,
+                            sequence = modeExample()
+                        ))
+                    }
+                }
                 FormItem(
                     label = { Text(stringResource(R.string.prompt_page_enabled)) },
                     tail = {
@@ -475,7 +619,11 @@ private fun ModeInjectionEditSheet(
                 )
                 InjectionPositionSelector(
                     position = injection.position,
-                    onSelect = { onEdit(injection.copy(position = it)) }
+                    includeChatTail = true,
+                    onSelect = {
+                        positionChosen = true
+                        onEdit(injection.copy(position = it))
+                    }
                 )
 
                 AnimatedVisibility(visible = injection.position == InjectionPosition.AT_DEPTH) {
@@ -490,41 +638,90 @@ private fun ModeInjectionEditSheet(
                     )
                 }
 
-                AnimatedVisibility(visible = injection.position.usesStandaloneMessage()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text(
-                            stringResource(R.string.prompt_page_injection_role),
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        InjectionRoleSelector(
-                            role = injection.role,
-                            onSelect = { onEdit(injection.copy(role = it)) }
-                        )
+                if (structured) {
+                    ModeSequenceEditor(injection.sequence, onOpen = { edit = it }) { onEdit(injection.copy(sequence = it)) }
+                } else {
+                    AnimatedVisibility(visible = injection.position.usesStandaloneMessage()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Text(
+                                stringResource(R.string.prompt_page_injection_role),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            InjectionRoleSelector(
+                                role = injection.role,
+                                onSelect = { onEdit(injection.copy(role = it)) }
+                            )
+                        }
                     }
-                }
 
-                OutlinedTextField(
-                    value = injection.content,
-                    onValueChange = { onEdit(injection.copy(content = it)) },
-                    label = { Text(stringResource(R.string.prompt_page_injection_content)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp),
-                    minLines = 5
-                )
+                    OutlinedTextField(
+                        value = injection.content,
+                        onValueChange = { onEdit(injection.copy(content = it)) },
+                        label = { Text(stringResource(R.string.prompt_page_injection_content)) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp),
+                        minLines = 5
+                    )
+                }
             }
 
+            if (error != null) {
+                Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
             ) {
+                if (structured) {
+                    TextButton(onClick = { preview = true }) { Text("预览顺序") }
+                }
                 TextButton(onClick = onDismiss) {
                     Text(stringResource(R.string.prompt_page_cancel))
                 }
-                Button(onClick = onConfirm) {
+                Button(
+                    enabled = error == null,
+                    onClick = {
+                        if (!structured && injection.sequence.isNotEmpty()) discardSequence = true
+                        else {
+                            files.keep(injection.sequence)
+                            onConfirm()
+                        }
+                    }
+                ) {
                     Text(stringResource(R.string.prompt_page_confirm))
                 }
             }
+        }
+    }
+    edit?.let { draft ->
+        ModeMessageWorkbench(draft, source, files, onDismiss = { edit = null }, onUpdate = ::applyRows) { edited ->
+            val updated = draft.rows.toMutableList().apply { set(draft.index, edited.toModeMessage()) }
+            source.requestDraft(currentSettings, withRows(updated), listOf(edited))
+        }
+    }
+    inspect?.let { request ->
+        DraftRequestSheet(request, onDismiss = { inspect = null }) { input ->
+            inspect = null
+            rawInput = input
+        }
+    }
+    rawInput?.let { initial ->
+        val hasRows = rows() != listOf(ModeMessage())
+        RawRequestImportSheet(
+            action = "加入模式草稿",
+            destination = if (hasRows) "追加到现有序列，或替换整个草稿" else "加入当前模式，点「确定」后保存",
+            initialBody = initial,
+            onDismiss = { rawInput = null },
+            extraAction = if (hasRows) "替换模式序列" else null,
+            onExtra = { importRows(it, replace = true) },
+        ) { importRows(it, replace = false) }
+    }
+    importing?.let { chat ->
+        ModeHistoryPicker(chat, files, onDismiss = { importing = null }) { imported ->
+            val current = rows().takeUnless { it == listOf(ModeMessage()) }.orEmpty()
+            applyRows(current + imported)
+            importing = null
         }
     }
 }
@@ -532,10 +729,13 @@ private fun ModeInjectionEditSheet(
 @Composable
 private fun InjectionPositionSelector(
     position: InjectionPosition,
+    includeChatTail: Boolean = false,
     onSelect: (InjectionPosition) -> Unit
 ) {
     Select(
-        options = InjectionPosition.entries,
+        options = InjectionPosition.entries.filter {
+            includeChatTail || it == position || (it != InjectionPosition.AFTER_LAST_USER && it != InjectionPosition.END_OF_CHAT)
+        },
         selectedOption = position,
         onOptionSelected = onSelect,
         optionToString = { getPositionLabel(it) },
@@ -549,6 +749,8 @@ private fun InjectionPosition.usesStandaloneMessage(): Boolean = when (this) {
 
     InjectionPosition.TOP_OF_CHAT,
     InjectionPosition.BOTTOM_OF_CHAT,
+    InjectionPosition.AFTER_LAST_USER,
+    InjectionPosition.END_OF_CHAT,
     InjectionPosition.AT_DEPTH -> true
 }
 
@@ -558,6 +760,8 @@ private fun getPositionLabel(position: InjectionPosition): String = when (positi
     InjectionPosition.AFTER_SYSTEM_PROMPT -> stringResource(R.string.prompt_page_position_after_system)
     InjectionPosition.TOP_OF_CHAT -> stringResource(R.string.prompt_page_position_top_of_chat)
     InjectionPosition.BOTTOM_OF_CHAT -> stringResource(R.string.prompt_page_position_bottom_of_chat)
+    InjectionPosition.AFTER_LAST_USER -> "最新用户消息之后"
+    InjectionPosition.END_OF_CHAT -> "对话末尾"
     InjectionPosition.AT_DEPTH -> stringResource(R.string.prompt_page_position_at_depth)
 }
 

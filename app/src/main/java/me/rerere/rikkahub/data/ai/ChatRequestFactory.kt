@@ -1,11 +1,26 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.rikkahub.data.ai.prompts.buildCoreMemoryPrompt
+import me.rerere.rikkahub.data.model.expandCoreTarget
+import me.rerere.rikkahub.data.ai.coreassistant.isCoreConversation
+import me.rerere.rikkahub.data.ai.coreassistant.coreInstructions
+import me.rerere.rikkahub.data.ai.coreassistant.corePlanPrompt
+import me.rerere.rikkahub.data.ai.coreassistant.withCoreInjections
+import me.rerere.rikkahub.data.ai.coreassistant.withCoreNoteLabel
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.last
+import me.rerere.ai.agent.AgentEvent
+import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.agent.runAgent
+import me.rerere.rikkahub.data.ai.coreassistant.CORE_ASSISTANT_ID
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -28,12 +43,14 @@ import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.renderRequestBody
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
@@ -43,7 +60,6 @@ import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
 import me.rerere.rikkahub.data.ai.transformers.PromptInjectionTransformer
 import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
-import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
 import me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformer
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
 import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
@@ -64,6 +80,7 @@ import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.workspace.WorkspaceShellStatus
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
@@ -87,6 +104,7 @@ data class ChatTurnContext(
     val memories: List<MemoryFile>,
     val tools: List<Tool>,
     val tavernChatMetadata: JsonObject? = null,
+    val coreInstructions: String? = null,
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -97,7 +115,7 @@ class ChatRequestFactory(
     private val chatToolFactory: ChatToolFactory,
     private val memoryRepository: MemoryRepository,
     templateTransformer: TemplateTransformer,
-    workspaceRepository: WorkspaceRepository,
+    private val workspaceRepository: WorkspaceRepository,
     private val contextRequestStore: ContextRequestStore,
 ) {
     private val inputTransformers: List<InputMessageTransformer> = listOf(
@@ -111,15 +129,20 @@ class ChatRequestFactory(
     )
 
     private val outputTransformers: List<OutputMessageTransformer> = listOf(
-        ThinkTagTransformer,
         Base64ImageToLocalFileTransformer,
         RegexOutputTransformer,
     )
 
     /** 解析本轮的助手、模型、记忆和工具；MCP 服务名不合法时抛出 InvalidMcpServerNamesException */
-    suspend fun createContext(settings: Settings, conversation: Conversation): ChatTurnContext {
+    suspend fun createContext(
+        settings: Settings,
+        conversation: Conversation,
+        writingOnly: Boolean = false,
+    ): ChatTurnContext {
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
-        val assistant = settings.getAssistantOf(conversation)
+        val core = settings.isCoreConversation(conversation)
+        val base = settings.getAssistantOf(conversation)
+        val assistant = if (core) settings.withCoreInjections(base) else base
         val model = settings.getChatModelOf(conversation)
             ?: throw IllegalStateException("No chat model selected")
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
@@ -131,15 +154,93 @@ class ChatRequestFactory(
             conversationId = conversation.id,
             conversationSystemPrompt = conversation.customSystemPrompt,
             workspaceCwd = conversation.workspaceCwd,
-            memories = if (assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
-            tools = chatToolFactory.createTools(
+            memories = when {
+                !assistant.enableMemory -> emptyList()
+                writingOnly -> listOfNotNull(
+                    memoryRepository.getFile(assistant.memoryId, MemoryFile.PROFILE_PATH),
+                    memoryRepository.getFile(assistant.memoryId, MemoryFile.PREFERENCES_PATH),
+                )
+                else -> memoryRepository.getFiles(assistant.memoryId)
+            },
+            tools = if (writingOnly) emptyList() else chatToolFactory.createTools(
                 settings = settings,
                 assistant = assistant,
                 model = model,
                 conversationId = conversation.id,
                 workspaceCwd = conversation.workspaceCwd,
+                allowCoreTools = core,
             ),
+            coreInstructions = if (core) settings.coreInstructions(conversation.id, writingOnly) else null,
             tavernChatMetadata = conversation.tavernHeader?.get("chat_metadata") as? JsonObject,
+        )
+    }
+
+    /** Workbench first step only. Never allocate a response, request observer or agent. */
+    internal suspend fun previewDraftRequest(
+        settings: Settings,
+        conversation: Conversation,
+        messages: List<UIMessage>,
+        selection: ContextSelection = ContextSelection(),
+        tavernGenerationType: String = "normal",
+    ): RequestReview = withContext(Dispatchers.IO) {
+        try {
+            val turn = createContext(settings, conversation).withSelectedTools(selection, approveNewTools = true)
+            val tavern = turn.tavernTurn(messages, responseMessageId = null, generationType = tavernGenerationType)
+            val notices = mutableListOf<String>()
+            val workspace = turn.assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }
+            val remote = workspace?.isSsh() == true
+            if (remote && workspace.shellStatus == WorkspaceShellStatus.READY.name) {
+                notices += "离线预览未连接远程工作区，已省略其环境提示。实际内容请查看发前确认。"
+            }
+            val step = buildStep(
+                turn = turn,
+                messages = messages,
+                selection = selection,
+                includeHistoryReasoning = selection.includeReasoning,
+                tavernTurn = tavern,
+                // Replace OCR at its normal position, after context limits and exclusions.
+                stepTransformers = inputTransformers.mapNotNull {
+                    when {
+                        it === OcrTransformer -> DraftImageCheck
+                        it is TemplateTransformer -> it.forDraft
+                        it is WorkspaceReminderTransformer && remote -> null
+                        else -> it
+                    }
+                },
+            )
+            providerManager.renderRequestBody(turn.providerSetting, step.messages, step.params, turn.streamOutput())
+                .draftReview(step.messages, notices, tavern?.worldInfo?.let(::worldInfoLabels).orEmpty())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: DraftPreviewException) {
+            throw e
+        } catch (_: InvalidMcpServerNamesException) {
+            throw DraftPreviewException("请检查 MCP 服务名称，仅可包含英文字母和数字。")
+        } catch (_: Exception) {
+            // Adapter and JSON exceptions can include an endpoint, local path or unredacted body.
+            throw DraftPreviewException("无法生成离线请求预览，请检查模型、服务商配置和消息内容。")
+        }
+    }
+
+    private fun ChatTurnContext.streamOutput() =
+        assistant.tavernProfile?.let(TavernPromptCompiler::generationSettings)?.stream ?: assistant.streamOutput
+
+    private fun ChatTurnContext.withSelectedTools(selection: ContextSelection, approveNewTools: Boolean) =
+        copy(tools = tools.filter { selection.includeSkills || it.name != "use_skill" }.map { tool ->
+            if (approveNewTools) tool.copy(needsApproval = { true }) else tool
+        })
+
+    private fun ChatTurnContext.tavernTurn(
+        messages: List<UIMessage>,
+        responseMessageId: Uuid?,
+        generationType: String,
+    ) = assistant.tavernProfile?.let {
+        val previousState = messages.asReversed().firstNotNullOfOrNull { message ->
+            message.contextState.tavernWorldState?.takeIf { message.id != responseMessageId }
+        }
+        TavernTurn(
+            previousState?.let { state -> JsonInstant.decodeFromJsonElement(TavernWorldInfo.State.serializer(), state) },
+            generationType,
         )
     }
 
@@ -163,19 +264,8 @@ class ChatRequestFactory(
         onInterruptedPreview: suspend (UIMessage) -> Unit = {},
         tavernGenerationType: String = if (resumeLastMessage && messages.lastOrNull()?.role == MessageRole.ASSISTANT) "continue" else "normal",
     ): Pair<AgentRequest, AgentHooks> {
-        val tavernTurn = turn.assistant.tavernProfile?.let {
-            val previousState = messages.asReversed().firstNotNullOfOrNull { message ->
-                message.contextState.tavernWorldState?.takeIf { message.id != responseMessageId }
-            }
-            TavernTurn(
-                previousState?.let { state -> JsonInstant.decodeFromJsonElement(TavernWorldInfo.State.serializer(), state) },
-                tavernGenerationType,
-            )
-        }
-        val presetStream = turn.assistant.tavernProfile?.let(TavernPromptCompiler::generationSettings)?.stream
-        val effectiveTurn = turn.copy(tools = turn.tools.filter { selection.includeSkills || it.name != "use_skill" }.map { tool ->
-            if (approveNewTools) tool.copy(needsApproval = { true }) else tool
-        })
+        val tavernTurn = turn.tavernTurn(messages, responseMessageId, tavernGenerationType)
+        val effectiveTurn = turn.withSelectedTools(selection, approveNewTools)
         val request = AgentRequest(
             provider = usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
@@ -184,7 +274,7 @@ class ChatRequestFactory(
             providerSetting = turn.providerSetting,
             messages = messages,
             tools = effectiveTurn.tools,
-            stream = presetStream ?: turn.assistant.streamOutput,
+            stream = turn.streamOutput(),
             retry = turn.settings.retryPolicy(),
             resumeLastMessage = resumeLastMessage,
             responseMessageId = responseMessageId,
@@ -198,14 +288,17 @@ class ChatRequestFactory(
 
             override suspend fun previewStep(message: UIMessage, newPartsFrom: Int) =
                 message.transformNewParts(newPartsFrom) {
-                    it.visualTransforms(outputTransformers, context, turn.model, turn.assistant, turn.settings)
+                    it.transformThinkTags(Clock.System.now(), generationFinished = false)
+                        .visualTransforms(outputTransformers, context, turn.model, turn.assistant, turn.settings)
                 }
 
             override suspend fun interruptedPreview(message: UIMessage) = onInterruptedPreview(message)
 
             override suspend fun finishStep(message: UIMessage, newPartsFrom: Int) =
                 message.transformNewParts(newPartsFrom) {
+                    // Parse the raw step once. A preview may be withholding half of a tag.
                     it.transforms(outputTransformers, context, turn.model, turn.assistant, turn.settings)
+                        .transformThinkTags(Clock.System.now(), generationFinished = true)
                         .visualTransforms(outputTransformers, context, turn.model, turn.assistant, turn.settings)
                         .onGenerationFinish(outputTransformers, context, turn.model, turn.assistant, turn.settings)
                         .map { output ->
@@ -278,6 +371,53 @@ class ChatRequestFactory(
         return summary.ifBlank { error("Failed to generate compressed summary") }
     }
 
+    /** One isolated model turn. No source conversation, saved chat, or runnable tool is attached. */
+    internal suspend fun suggestContextAdjustment(
+        settings: Settings,
+        modelId: Uuid,
+        prompt: String,
+    ): String {
+        check(settings.coreAssistant.enabled && settings.getAssistantById(CORE_ASSISTANT_ID) != null) {
+            "请先启用核心助手"
+        }
+        val requestSettings = settings.copy(assistants = settings.assistants.map {
+            if (it.id == CORE_ASSISTANT_ID) it.copy(chatModelId = modelId, workspaceId = null) else it
+        })
+        val temporary = Conversation(assistantId = CORE_ASSISTANT_ID, messageNodes = emptyList())
+        val context = createContext(requestSettings, temporary, writingOnly = true)
+        check(context.model.id == modelId) { "所选模型已不可用，请重新选择" }
+        val turn = context.copy(
+            model = context.model.copy(tools = emptySet()),
+            coreInstructions = settings.coreInstructions(temporary.id, adjusting = true),
+        )
+        // A notice becomes a literal user message after the system and injection transformations.
+        // Braces, placeholders and tool text in the history must be kept verbatim.
+        val input = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Notice("调整上下文", prompt)),
+        )
+        val request = AgentRequest(
+            provider = usageRecorder.wrap(
+                providerManager.getProviderByType(turn.providerSetting),
+                UsageTag(UsageSource.CHAT, CORE_ASSISTANT_ID, null),
+            ),
+            providerSetting = turn.providerSetting,
+            messages = listOf(input),
+            stream = turn.assistant.streamOutput,
+            retry = settings.retryPolicy(),
+            resumeLastMessage = false,
+            maxSteps = 1,
+            previewInterval = 100.milliseconds,
+        )
+        val hooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) = buildStep(turn, messages)
+        }
+        val result = runAgent(request, hooks).last() as AgentEvent.Finished
+        check(result.reason == AgentFinishReason.Completed) { "请让核心助手只返回修改内容" }
+        return result.message.compressionSummaryOrNull()?.takeIf { it.isNotBlank() }
+            ?: error("核心助手没有返回可预览的内容，请重试")
+    }
+
     /** 一步请求实际发出的消息和参数；正常对话和压缩共用，二者的请求前缀必须一致才能命中提示词缓存 */
     private suspend fun buildStep(
         turn: ChatTurnContext,
@@ -289,12 +429,13 @@ class ChatRequestFactory(
         runId: Uuid = Uuid.random(),
         includeHistoryReasoning: Boolean? = null,
         tavernTurn: TavernTurn? = null,
+        stepTransformers: List<InputMessageTransformer> = inputTransformers,
     ): StepRequest {
         val assistant = turn.assistant
         val limited = messages.limitContext(assistant.contextMessageLimit)
-        val limitedIds = limited.mapTo(HashSet()) { it.id.toString() }
-        val compiled = compileContext(limited, selection.copy(messageOrder = selection.messageOrder.filter { it in limitedIds }))
+        val compiled = compileContext(limited, selection, ignoreMissingOrderIds = true)
         val system = buildString {
+            turn.coreInstructions?.let { appendLine(it) }
             val effectiveSystemPrompt =
                 if (assistant.allowConversationSystemPrompt && !turn.conversationSystemPrompt.isNullOrBlank()) {
                     turn.conversationSystemPrompt
@@ -307,7 +448,8 @@ class ChatRequestFactory(
 
             if (assistant.enableMemory) {
                 appendLine()
-                append(buildMemoryPrompt(turn.memories))
+                if (turn.coreInstructions == null) append(buildMemoryPrompt(turn.memories))
+                else append(buildCoreMemoryPrompt(turn.memories, withTools = turn.tools.isNotEmpty()))
             }
             turn.tools.forEach { tool ->
                 appendLine()
@@ -315,13 +457,27 @@ class ChatRequestFactory(
             }
         }
         val tavernProfile = assistant.tavernProfile
-        val nativeMessages = buildList {
-            if (tavernProfile == null && system.isNotBlank()) {
-                add(UIMessage.system(prompt = system).copy(isSynthetic = true))
+        val history = if (compiled.literalTextOnly) compiled.messages else compiled.messages.map { item ->
+            val labeled = item.withCoreNoteLabel()
+            if (turn.coreInstructions == null) labeled else labeled.expandCoreTarget()
+        }
+        val continued = if (compiled.literalTextOnly) history else history.withContinuationHint()
+        val input = if (tavernProfile == null && system.isNotBlank()) {
+            listOf(UIMessage.system(prompt = system).copy(isSynthetic = true)) + continued
+        } else continued
+        // Only skip scans whose inputs are known. Injections may introduce placeholders;
+        // templates and workspace prompts must still consult their live sources each step.
+        val transformers = when {
+            tavernProfile != null -> stepTransformers.filterNot { it === PlaceholderTransformer }
+            compiled.literalTextOnly -> stepTransformers.filterNot {
+                it === DocumentAsPromptTransformer || it === OcrTransformer || it === DraftImageCheck ||
+                    (it === PlaceholderTransformer && '{' !in system &&
+                        assistant.modeInjectionIds.isEmpty() && assistant.lorebookIds.isEmpty())
             }
-            addAll(compiled.messages.withContinuationHint())
-        }.transforms(
-            transformers = if (tavernProfile == null) inputTransformers else inputTransformers.filterNot { it === PlaceholderTransformer },
+            else -> stepTransformers
+        }
+        val nativeMessages = input.transforms(
+            transformers = transformers,
             context = context,
             model = turn.model,
             assistant = assistant,
@@ -355,7 +511,16 @@ class ChatRequestFactory(
             )
         }
         if (tavern != null && tavernTurn != null) tavernTurn.worldInfo = tavern.worldResult
-        val requestMessages = (tavern?.messages ?: nativeMessages).expandNotices()
+        val prepared = if (compiled.literalTextOnly && nativeMessages === input && tavern == null) {
+            nativeMessages
+        } else (tavern?.messages ?: nativeMessages).expandNotices()
+        // Only guide a still-active agent step. This text belongs to the model, never to the user,
+        // the stored assistant prompt or the chat transcript. The request archive sees what goes out.
+        val plan = if (turn.coreInstructions != null && selection.includeToolCalls && selection.includeToolResults &&
+            responseMessageId != null && limited.lastOrNull()?.id == responseMessageId &&
+            responseMessageId.toString() !in selection.excludedMessages && prepared.lastOrNull()?.id == responseMessageId
+        ) corePlanPrompt(limited) else null
+        val requestMessages = if (plan == null) prepared else prepared.dropLast(1) + plan.applyTo(prepared.last())
         val tavernSettings = tavern?.settings
         val params = TextGenerationParams(
             model = turn.model,
@@ -384,9 +549,8 @@ class ChatRequestFactory(
                     model = turn.model.modelId,
                     messages = requestMessages,
                     selection = selection,
-                    exclusions = compiled.exclusions + messages.filter { it !in limited }.map {
-                        ContextExclusion(it.id.toString(), reason = "Outside configured context limit / checkpoint")
-                    } + tavern?.evidence?.historicalToolExclusions.orEmpty() + tavern?.evidence?.excludedMessageIds.orEmpty().map {
+                    exclusions = compiled.exclusions + outsideContext(messages, limited) +
+                        tavern?.evidence?.historicalToolExclusions.orEmpty() + tavern?.evidence?.excludedMessageIds.orEmpty().map {
                         ContextExclusion(it.toString(), reason = "Outside Tavern preset token budget")
                     },
                     gate = reviewGate,
@@ -395,6 +559,19 @@ class ChatRequestFactory(
             },
         )
         return StepRequest(requestMessages, params)
+    }
+}
+
+/** limitContext returns an ordered subset of the original messages. Do not scan that list
+ * for each history entry, especially when no checkpoint or context limit removed anything. */
+internal fun outsideContext(messages: List<UIMessage>, limited: List<UIMessage>): List<ContextExclusion> {
+    if (messages.size == limited.size) return emptyList()
+    val kept = limited.associateBy { it.id }
+    return messages.mapNotNull { message ->
+        val retained = kept[message.id]
+        // Synthetic messages can share an ID. In that case preserve the original equality check.
+        if (retained === message || (retained != null && message in limited)) null
+        else ContextExclusion(message.contextKey, reason = "Outside configured context limit / checkpoint")
     }
 }
 

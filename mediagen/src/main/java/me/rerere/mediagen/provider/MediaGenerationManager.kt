@@ -14,8 +14,10 @@ import me.rerere.mediagen.provider.providers.apimart.ApiMartMediaGenerationProvi
 import me.rerere.mediagen.provider.providers.minimax.MiniMaxMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.openai.OpenAIMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.openrouter.OpenRouterMediaGenerationProvider
+import me.rerere.mediagen.provider.providers.toMediaRequestBody
 import me.rerere.mediagen.provider.providers.volcengine.VolcengineMediaGenerationProvider
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -28,6 +30,27 @@ class MediaGenerationManager(
     private val miniMax = MiniMaxMediaGenerationProvider(client)
     private val openRouter = OpenRouterMediaGenerationProvider(client)
     private val apiMart = ApiMartMediaGenerationProvider(client)
+
+    /** Only the initial entity, with no authentication, upload or task creation. Multipart files remain local. */
+    suspend fun renderCreateBody(
+        setting: MediaGenerationProviderSetting,
+        model: MediaGenerationModel,
+        request: MediaGenerationRequest,
+    ): RequestBody = withContext(Dispatchers.IO) {
+        unsupportedKind(setting, model)?.exceptionOrNull()?.let { throw it }
+        when (setting) {
+            is MediaGenerationProviderSetting.OpenAI -> return@withContext openAI.buildCreateBody(
+                setting,
+                model,
+                request
+            )
+            is MediaGenerationProviderSetting.Aliyun -> aliyun.buildCreateBody(model, request)
+            is MediaGenerationProviderSetting.Volcengine -> volcengine.buildCreateBody(model, request)
+            is MediaGenerationProviderSetting.MiniMax -> miniMax.buildCreateBody(model, request)
+            is MediaGenerationProviderSetting.OpenRouter -> openRouter.buildCreateBody(model, request)
+            is MediaGenerationProviderSetting.ApiMart -> apiMart.buildCreateBody(model, request)
+        }.toMediaRequestBody()
+    }
 
     suspend fun create(
         setting: MediaGenerationProviderSetting,

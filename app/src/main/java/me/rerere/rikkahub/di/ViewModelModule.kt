@@ -34,6 +34,7 @@ import org.koin.dsl.module
 val viewModelModule = module {
     viewModel<ChatVM> { params ->
         ChatVM(
+            providerManager = get(),
             id = params[0],
             assistantId = params[1],
             context = get(),

@@ -1,8 +1,5 @@
 package me.rerere.rikkahub.ui.pages.mediacreation
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -86,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -114,6 +112,7 @@ import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.MediaGenerationCapabilities
 import me.rerere.mediagen.provider.MediaGenerationParameter
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.components.ai.rememberAlbumPicker
 import me.rerere.rikkahub.data.model.MediaCreationAsset
 import me.rerere.rikkahub.data.model.MediaCreationAssetType
 import me.rerere.rikkahub.data.model.MediaCreationDraft
@@ -121,8 +120,10 @@ import me.rerere.rikkahub.data.model.MediaCreationModelSelection
 import me.rerere.rikkahub.data.model.MediaCreationOutput
 import me.rerere.rikkahub.data.model.MediaCreationParams
 import me.rerere.rikkahub.data.model.canSubmit
+import me.rerere.rikkahub.data.model.imageOptions
 import me.rerere.rikkahub.data.model.mixesFramesWithReferences
 import me.rerere.rikkahub.data.model.withRequired
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.ui.components.FormItem
 import me.rerere.ui.components.Tooltip
@@ -156,16 +157,14 @@ internal fun MediaCreationComposer(
 
     // 非空时显示画板
     var sketching by remember { mutableStateOf<SketchRequest?>(null) }
-    val imagesPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED_IMAGES)
-    ) { uris ->
+    val imagesPicker = rememberAlbumPicker(maxItems = MAX_PICKED_IMAGES) { uris ->
         vm.importAssets(uris, MediaCreationAssetType.IMAGE, importRole)
     }
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        vm.importAssets(listOfNotNull(uri), MediaCreationAssetType.IMAGE, importRole)
+    val imagePicker = rememberAlbumPicker(maxItems = 1) { uris ->
+        vm.importAssets(uris, MediaCreationAssetType.IMAGE, importRole)
     }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        vm.importAssets(listOfNotNull(uri), MediaCreationAssetType.VIDEO, ImageRole.REFERENCE)
+    val videoPicker = rememberAlbumPicker(video = true, maxItems = 1) { uris ->
+        vm.importAssets(uris, MediaCreationAssetType.VIDEO, ImageRole.REFERENCE)
     }
 
     val capabilities = selection?.capabilities
@@ -293,8 +292,23 @@ internal fun MediaCreationComposer(
                 Box(Modifier.weight(1f)) {
                     ModelButton(selection = selection, onClick = onOpenModels)
                 }
+                if (selection != null) {
+                    MediaRequestButton(
+                        selection = selection,
+                        params = draft.params,
+                        hasAssets = draft.assets.isNotEmpty(),
+                        draft = { draft.copy(prompt = vm.promptState.text.toString()) },
+                    ) { imported ->
+                        imported.prompt?.let(vm.promptState::setTextAndPlaceCursorAtEnd)
+                        vm.updateParams(imported.params)
+                    }
+                }
                 if (selection != null && capabilities != null && capabilities.parameters.isNotEmpty()) {
-                    ParamsButton(selection, draft.params, onClick = { showParams = true })
+                    ParamsButton(
+                        selection, draft.params,
+                        onClick = { showParams = true },
+                        modifier = Modifier.testTag("studio_media_params"),
+                    )
                 }
                 GenerateButton(enabled = canSubmit, onClick = vm::generate)
             }
@@ -325,13 +339,12 @@ internal fun MediaCreationComposer(
             onPickImages = {
                 pickingRole = null
                 importRole = role
-                val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 // 首帧和尾帧各只有一张
-                if (role == ImageRole.REFERENCE) imagesPicker.launch(request) else imagePicker.launch(request)
+                if (role == ImageRole.REFERENCE) imagesPicker() else imagePicker()
             },
             onPickVideo = {
                 pickingRole = null
-                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                videoPicker()
             },
             onSketch = {
                 pickingRole = null
@@ -454,18 +467,28 @@ private fun ModelButton(selection: MediaCreationModelSelection?, onClick: () -> 
 }
 
 @Composable
-private fun ParamsButton(selection: MediaCreationModelSelection, params: MediaCreationParams, onClick: () -> Unit) {
+internal fun ParamsButton(
+    selection: MediaCreationModelSelection,
+    params: MediaCreationParams,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val label = stringResource(R.string.media_creation_page_params)
     val details = params.withRequired(selection.capabilities, selection.presets().defaults)
         .summary(selection.model.kind)
     val summary = details.joinToString(" · ").ifEmpty { stringResource(R.string.media_creation_page_param_default) }
     val compact = LocalConfiguration.current.screenWidthDp < 360
-    val detail = if (compact) details.minByOrNull { it.length }?.takeIf { it.length <= 6 } else details.firstOrNull()
+    val detail = when {
+        !selection.imageOptions?.qualities.isNullOrEmpty() ->
+            details.firstOrNull() ?: stringResource(R.string.image_params_quality_entry)
+        compact -> details.minByOrNull { it.length }?.takeIf { it.length <= 6 }
+        else -> details.firstOrNull()
+    }
     Tooltip(tooltip = { Text("$label · $summary") }) {
         TextButton(
             onClick = onClick,
             contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.widthIn(max = 124.dp).semantics {
+            modifier = modifier.widthIn(max = 124.dp).semantics {
                 contentDescription = label
                 stateDescription = summary
             },
@@ -756,7 +779,7 @@ private fun AssetPickerSheet(
  * 接口必填的参数没有「默认」，不设置时使用第一个快捷选项。
  */
 @Composable
-private fun ParamsSheet(
+internal fun ParamsSheet(
     selection: MediaCreationModelSelection,
     params: MediaCreationParams,
     onSave: (MediaCreationParams) -> Unit,
@@ -769,6 +792,10 @@ private fun ParamsSheet(
     val required = selection.capabilities.requiredParameters
     val presets = remember(selection) { selection.presets() }
     val defaults = presets.defaults
+    val profile = selection.imageOptions
+    var page by remember(selection.model.id, params) {
+        mutableStateOf(if (profile != null && params.minimalRequest) ImagePage.ADVANCED else ImagePage.BASIC)
+    }
 
     ComposerSheet(onDismiss = onDismiss) {
         Column(
@@ -788,7 +815,11 @@ private fun ParamsSheet(
                     )
                     Text(
                         text = current.withRequired(selection.capabilities, defaults).summary(kind)
-                            .joinToString(" · ").ifEmpty { stringResource(R.string.media_creation_page_param_default) },
+                            .joinToString(" · ").ifEmpty {
+                                stringResource(
+                                    if (profile != null) R.string.image_params_default else R.string.media_creation_page_param_default
+                                )
+                            },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -796,13 +827,23 @@ private fun ParamsSheet(
                     )
                 }
                 TextButton(
-                    onClick = { current = MediaCreationParams() },
-                    enabled = current != MediaCreationParams(),
+                    onClick = { current = MediaCreationParams(routeOverride = params.routeOverride) },
+                    enabled = current != MediaCreationParams(routeOverride = params.routeOverride),
                 ) {
                     Text(stringResource(R.string.media_creation_page_params_reset))
                 }
             }
-            CardGroup {
+            if (profile != null) {
+                ImagePageSelector(profile, page, current.minimalRequest) { page = it }
+            }
+            if (profile != null && page != ImagePage.BASIC) {
+                ImageOptionsPage(profile, page, current) { current = it }
+            } else CardGroup {
+                if (profile != null && profile.qualities.isNotEmpty()) {
+                    formItem {
+                        ImageQuality(profile.qualities, current.quality) { current = current.copy(quality = it) }
+                    }
+                }
                 if (MediaGenerationParameter.ASPECT_RATIO in supported) {
                     formItem {
                         TextParam(
@@ -921,13 +962,14 @@ private fun ParamsSheet(
 // [default] 不为空表示这一项必填：没有「默认」，还没设置时选中的是 [default]
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> PresetChips(
+internal fun <T> PresetChips(
     value: T?,
     presets: List<T>,
     default: T?,
     onValueChange: (T?) -> Unit,
     label: (T) -> String = { it.toString() },
     spacing: Dp = 8.dp,
+    tag: String? = null,
     icon: (@Composable (T) -> Unit)? = null,
 ) {
     FlowRow(
@@ -936,6 +978,7 @@ private fun <T> PresetChips(
     ) {
         if (default == null) {
             PresetButton(
+                tag = tag?.let { "${it}_default" },
                 selected = value == null,
                 onClick = { onValueChange(null) },
                 text = stringResource(R.string.media_creation_page_param_default),
@@ -943,6 +986,7 @@ private fun <T> PresetChips(
         }
         presets.forEach { preset ->
             PresetButton(
+                tag = tag?.let { "${it}_$preset" },
                 selected = (value ?: default) == preset,
                 onClick = { onValueChange(preset) },
                 text = label(preset),
@@ -958,13 +1002,14 @@ private fun PresetButton(
     selected: Boolean,
     onClick: () -> Unit,
     text: String,
+    tag: String? = null,
     icon: (@Composable () -> Unit)? = null,
 ) {
     ToggleButton(
         checked = selected,
         // 再点一次已经选中的不会取消
         onCheckedChange = { onClick() },
-        modifier = Modifier.semantics { role = Role.RadioButton },
+        modifier = Modifier.semantics { role = Role.RadioButton }.then(if (tag != null) Modifier.testTag(tag) else Modifier),
         buttonSize = ToggleButtonSize.ExtraSmall,
         icon = icon,
         colors = ToggleButtonDefaults.colors(

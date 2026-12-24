@@ -205,12 +205,16 @@ fun buildMemoryTools(
     ),
 )
 
+internal fun UIMessagePart.Tool.memoryWriteReceipt(): JsonObject? {
+    if (toolName !in MemoryToolNames.WRITES || !isExecuted) return null
+    return runCatching {
+        Json.parseToJsonElement(output.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text })
+    }.getOrNull() as? JsonObject
+}
+
 /** 这次工具调用成功改动的记忆文件路径；不是写工具、还没执行或写入被拒绝时返回 null */
 fun UIMessagePart.Tool.memoryWritePath(): String? {
-    if (toolName !in MemoryToolNames.WRITES || !isExecuted) return null
-    val result = runCatching {
-        Json.parseToJsonElement(output.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text })
-    }.getOrNull() as? JsonObject ?: return null
+    val result = memoryWriteReceipt() ?: return null
     if ("error" in result) return null
     return (result["path"] as? JsonPrimitive)?.contentOrNull
 }

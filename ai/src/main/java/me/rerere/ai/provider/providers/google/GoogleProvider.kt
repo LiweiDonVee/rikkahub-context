@@ -89,7 +89,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     private val serviceAccountTokenProvider by lazy {
         ServiceAccountTokenProvider(client)
     }
-    private val interactionsAPI = InteractionsAPI(client = client, authorize = ::transformRequest)
+    internal val interactionsAPI = InteractionsAPI(client = client, authorize = ::transformRequest)
 
     override suspend fun getQuota(providerSetting: ProviderSetting.Google): ProviderQuota? =
         client.runQuotaQuery(providerSetting) {
@@ -97,7 +97,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
     // Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
-    private fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi &&
+    internal fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi &&
         (!vertexAI || (useServiceAccount && location in VERTEX_INTERACTIONS_LOCATIONS))
 
     private fun buildUrl(providerSetting: ProviderSetting.Google, path: String): HttpUrl {
@@ -319,20 +319,20 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
     }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
-    private fun buildCompletionRequestBody(
+    @JvmName("buildCompletionRequestBody")
+    internal fun buildCompletionRequestBody(
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): JsonObject = buildJsonObject {
         // System message if available
-        val systemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
-        if (systemMessage != null && !params.model.outputModalities.contains(Modality.IMAGE)) {
+        val systemMessages = messages.filter { it.role == MessageRole.SYSTEM }
+        if (systemMessages.isNotEmpty() && !params.model.outputModalities.contains(Modality.IMAGE)) {
             put("systemInstruction", buildJsonObject {
                 putJsonArray("parts") {
                     add(buildJsonObject {
-                        put(
-                            "text",
-                            systemMessage.parts.filterIsInstance<UIMessagePart.Text>()
-                                .joinToString { it.text })
+                        put("text", systemMessages.joinToString("\n") { message ->
+                            message.parts.filterIsInstance<UIMessagePart.Text>().joinToString { it.text }
+                        })
                     })
                 }
             })

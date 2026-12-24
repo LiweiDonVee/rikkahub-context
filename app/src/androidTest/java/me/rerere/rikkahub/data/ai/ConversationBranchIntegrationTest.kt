@@ -138,6 +138,39 @@ class ConversationBranchIntegrationTest {
     }
 
     @Test
+    fun changingAnEarlierSelectedVersionAndAppendingKeepsTheSiblingPath() = runBlocking {
+        val original = UIMessage.assistant("before")
+        val alternate = UIMessage.assistant("after")
+        val question = MessageNode.of(UIMessage.user("question"))
+        val answer = MessageNode(messages = listOf(original, alternate))
+        val last = MessageNode.of(UIMessage.user("tail"))
+        val source = Conversation.ofId(Uuid.random(), messages = listOf(question, answer, last))
+        try {
+            repository.insertConversation(source)
+            val before = service.createConversationBranch(source.id, last.currentMessage.id)
+            val sibling = repository.getConversationTree(source.id).branches.single { !it.active }
+            val appended = MessageNode.of(UIMessage.assistant("appended"))
+            val after = before.copy(messageNodes = listOf(question, answer.copy(selectIndex = 1), last, appended))
+            repository.updateConversation(after, before)
+            assertEquals(
+                after.currentMessages.map { it.id },
+                repository.getConversationById(source.id)!!.currentMessages.map { it.id }
+            )
+            assertEquals(
+                source.currentMessages.map { it.id },
+                repository.getBranchConversation(source.id, sibling.id)!!.currentMessages.map { it.id }
+            )
+            val tree = repository.getConversationTree(source.id)
+            assertEquals(
+                listOf("question", "after", "tail", "appended"),
+                tree.path(tree.branches.single { it.active }.tipId).map { it.label }
+            )
+        } finally {
+            service.deleteConversation(source.id)
+        }
+    }
+
+    @Test
     fun addingATurnDoesNotRewriteOneThousandPriorNodes() = runBlocking {
         val db = GlobalContext.get().get<AppDatabase>().openHelper.writableDatabase
         val before = Conversation.ofId(

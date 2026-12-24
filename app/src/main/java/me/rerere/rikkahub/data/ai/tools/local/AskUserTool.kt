@@ -13,7 +13,8 @@ internal fun buildAskUserTool(): Tool = Tool(
     name = ASK_USER_TOOL_NAME,
     description = """
         Ask the user one or more questions when you need clarification, additional information, or confirmation.
-        Each question can optionally provide a list of suggested options for the user to choose from.
+        For a choice, set selection_type to single or multi and list each choice in options to render buttons.
+        For example, use {"id":"size","question":"Which size?","selection_type":"single","options":["A4","A5"]}.
         The user may provide a free-text answer for every question, including single and multi selection questions.
         For multi selection questions, custom text can be combined with selected options.
         The answers will be returned as a JSON object mapping question IDs to the user's responses.
@@ -33,13 +34,13 @@ internal fun buildAskUserTool(): Tool = Tool(
                             })
                             put("question", buildJsonObject {
                                 put("type", "string")
-                                put("description", "The question text to display to the user")
+                                put("description", "Question prompt. Put choices in options so the user can tap them.")
                             })
                             put("options", buildJsonObject {
                                 put("type", "array")
                                 put(
                                     "description",
-                                    "Optional list of suggested options for the user to choose from"
+                                    "Include for single or multi. Each string is one selectable option. Omit for free text."
                                 )
                                 put("items", buildJsonObject {
                                     put("type", "string")

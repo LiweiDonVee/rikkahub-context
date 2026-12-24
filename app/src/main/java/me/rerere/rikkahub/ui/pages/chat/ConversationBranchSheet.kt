@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -99,10 +100,40 @@ internal fun ConversationBranchSheet(
     }
     val hasBranches = (tree?.branches?.size ?: 0) > 1
     val term = query.trim()
-    var matches by remember(term, currentMap) { mutableStateOf<List<BranchMapMatch>?>(null) }
+    val versions = onSelectVersion != null
+    var matches by remember(term, currentMap, versions) {
+        mutableStateOf<List<BranchMapMatch>>(emptyList(), referentialEqualityPolicy())
+    }
+    var searching by remember(term, currentMap, versions) { mutableStateOf(true) }
     var searchError by remember(term, currentMap) { mutableStateOf<String?>(null) }
-    LaunchedEffect(currentMap, term) {
+    val context = LocalContext.current
+    val branchNames = remember(context, currentMap) {
+        lazy {
+            currentMap?.endpoints.orEmpty().map { branch ->
+                context.getString(R.string.chat_branch_tree_path, branch.number).filterNot(Char::isWhitespace)
+            }
+        }
+    }
+    var namedBranches by remember(term, currentMap) { mutableStateOf<List<BranchMapEndpoint>>(emptyList()) }
+    LaunchedEffect(currentMap, term, branchNames) {
         if (currentMap == null || term.isBlank()) return@LaunchedEffect
+        val number = term.toIntOrNull()
+        if (number != null) namedBranches = listOfNotNull(currentMap.endpoints.getOrNull(number - 1))
+        else namedBranches = withContext(Dispatchers.Default) {
+            val queryWithoutSpaces = term.filterNot(Char::isWhitespace)
+            val exact = queryWithoutSpaces.last().isDigit()
+            val names = branchNames.value
+            currentMap.endpoints.filterIndexed { index, _ ->
+                if (exact) names[index].equals(queryWithoutSpaces, ignoreCase = true)
+                else names[index].contains(queryWithoutSpaces, ignoreCase = true)
+            }
+        }
+    }
+    LaunchedEffect(currentMap, term, versions) {
+        if (currentMap == null || term.isBlank()) return@LaunchedEffect
+        // The map is already in memory. Only debounce the database lookup; a slow
+        // full-text query should not hold back a usable label or branch-number hit.
+        matches = withContext(Dispatchers.Default) { currentMap.matches(term, emptyList()) }
         delay(200)
         val hits = try {
             findMessages(term)
@@ -112,21 +143,11 @@ internal fun ConversationBranchSheet(
             searchError = e.message.orEmpty()
             emptyList()
         }
-        matches = withContext(Dispatchers.Default) { currentMap.matches(term, hits) }
-    }
-    val context = LocalContext.current
-    val namedBranches = remember(context, currentMap, term) {
-        if (term.isEmpty()) emptyList() else currentMap?.endpoints.orEmpty().filter {
-            val name = context.getString(R.string.chat_branch_tree_path, it.number)
-            val number = term.toIntOrNull()
-            if (number != null) it.number == number
-            else {
-                val queryWithoutSpaces = term.filterNot(Char::isWhitespace)
-                val branchWithoutSpaces = name.filterNot(Char::isWhitespace)
-                if (queryWithoutSpaces.last().isDigit()) branchWithoutSpaces.equals(queryWithoutSpaces, ignoreCase = true)
-                else branchWithoutSpaces.contains(queryWithoutSpaces, ignoreCase = true)
-            }
+        if (hits.isNotEmpty()) matches = withContext(Dispatchers.Default) {
+            val combined = currentMap.matches(term, hits)
+            if (versions) combined else combined.filter { it.versionIndex == null }
         }
+        searching = false
     }
     ContextSheet(onDismiss) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -179,7 +200,7 @@ internal fun ConversationBranchSheet(
             }
             if (currentMap == null) return@LazyColumn
             if (term.isNotEmpty()) {
-                val visible = matches.orEmpty().filter { it.versionIndex == null || onSelectVersion != null }
+                val visible = matches
                 items(namedBranches, key = { "branch-result:${it.branch.id}" }) { branch ->
                     BranchCard(
                         label = branch.label(),
@@ -188,9 +209,9 @@ internal fun ConversationBranchSheet(
                         onClick = { onSelect(branch.branch.id, branch.tip?.nodeId?.let(Uuid::parse)) },
                     )
                 }
-                if (matches == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if (matches != null && visible.isEmpty() && namedBranches.isEmpty()) item {
-                    Text(stringResource(R.string.search_page_no_results))
+                if (visible.isEmpty() && namedBranches.isEmpty()) item {
+                    if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else if (searchError == null) Text(stringResource(R.string.search_page_no_results))
                 }
                 items(visible, key = { "match:${it.nodeId}:${it.messageId}" }) { match ->
                     val version = match.versionIndex

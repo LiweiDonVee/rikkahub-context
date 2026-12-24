@@ -69,11 +69,14 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.coreassistant.corePlanCandidates
+import me.rerere.rikkahub.data.ai.coreassistant.verifiedCorePlans
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
+import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
@@ -131,6 +134,7 @@ fun ChatMessage(
     onContext: (() -> Unit)? = null,
     onInsertContext: ((Boolean) -> Unit)? = null,
     tavernDisplayDepth: Int? = null,
+    onUseMedia: ((UIMessagePart) -> Unit)? = null,
 ) {
     val message = node.messages[node.selectIndex]
     if (message.isContextCheckpoint) {
@@ -154,7 +158,12 @@ fun ChatMessage(
         return
     }
     val settings = LocalSettings.current.displaySetting
-    val profile = assistant?.tavernProfile
+    val contact = remember(message.parts) { message.coreContact() }
+    val waitingForContactReply = contact?.kind == "question" &&
+        (message.parts.firstOrNull() as? UIMessagePart.Tool)?.isPending == true
+    // Incoming notes should not be rewritten as the receiving character's speech.
+    val displayAssistant = if (contact?.kind == "message") null else assistant
+    val profile = displayAssistant?.tavernProfile
     val hasDisplayRules = remember(profile) { profile?.let(TavernPromptCompiler::hasDisplayRegex) == true }
     var displayParts by remember(profile, message, tavernDisplayDepth) { mutableStateOf(message.parts) }
     LaunchedEffect(profile, message, loading, tavernDisplayDepth) {
@@ -178,7 +187,10 @@ fun ChatMessage(
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (!message.parts.isEmptyUIMessage()) {
+        if (contact != null) {
+            CoreContactHeader(contact)
+            if (waitingForContactReply) CoreQuestionHint(message.parts.first() as UIMessagePart.Tool)
+        } else if (!message.parts.isEmptyUIMessage()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth(),
@@ -207,10 +219,24 @@ fun ChatMessage(
             if (message.contextState.manualToolExecution) {
                 Text("上下文实验：工具审批仅执行所选工具，完成后可从结果继续。", style = MaterialTheme.typography.labelSmall)
             }
+            // Streaming text changes the message on every chunk. Only verify plans again when
+            // the eligible calls (including their arguments, receipts or positions) change.
+            val candidates = remember(message) { corePlanCandidates(message).toList() }
+            val updates = remember(candidates) { candidates.asSequence().verifiedCorePlans().toMap() }
+            updates.values.firstOrNull()?.let { CorePlanCard(message.id, it) }
+            // The public card already shows successful plan changes. Leave approvals, failures and
+            // other tools in their original order, with the entire history available in the workbench.
+            val visibleParts = remember(message, displayParts) {
+                if (updates.isEmpty()) displayParts else displayParts.filterIndexed { index, part ->
+                    index !in updates || message.parts[index] != part
+                }
+            }
             MessagePartsBlock(
-                assistant = assistant,
+                assistant = displayAssistant,
                 role = message.role,
-                parts = displayParts,
+                parts = visibleParts,
+                generatedMedia = message.role == MessageRole.ASSISTANT && message.mediaGeneration != null,
+                onUseMedia = onUseMedia,
                 annotations = message.annotations,
                 loading = loading,
                 model = model,
@@ -245,7 +271,13 @@ fun ChatMessage(
             Column(
                 modifier = Modifier.animateContentSize()
             ) {
-                ChatMessageActionButtons(
+                if (waitingForContactReply) {
+                    ChatMessageActionButton(
+                        icon = HugeIcons.MoreVertical,
+                        contentDescription = stringResource(R.string.more_options),
+                        onClick = { showActionsSheet = true },
+                    )
+                } else ChatMessageActionButtons(
                     message = message,
                     onRegenerate = onRegenerate,
                     node = node,
@@ -332,6 +364,8 @@ private fun MessagePartsBlock(
     onToolAnswer: ((toolCallId: String, answer: ToolApprovalState.Answered) -> Unit)? = null,
     onReanswerAskUser: ((UIMessagePart.Tool) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
+    generatedMedia: Boolean,
+    onUseMedia: ((UIMessagePart) -> Unit)?,
 ) {
     val context = LocalContext.current
     // 消息输出HapticFeedback
@@ -445,7 +479,10 @@ private fun MessagePartsBlock(
             }
 
             is MessagePartBlock.ContentBlock -> key(block.index) {
-                when (val part = block.part) {
+                val part = block.part
+                if (generatedMedia && (part is UIMessagePart.Image || part is UIMessagePart.Video)) {
+                    key(part) { ChatMediaResult(part, onUseMedia) }
+                } else when (part) {
                     is UIMessagePart.Text -> {
                         // 只有正在生成的最后一段文字可能停在没写完的语法上
                         val streamingText = loading && block.index == parts.lastIndex

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.ai.coreassistant.isCoreConversation
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -11,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.core.net.toFile
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,6 +20,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +33,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderManager
+import me.rerere.mediagen.model.MediaKind
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -38,15 +44,24 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.ChatDraftStore
+import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.ChatDraft
+import me.rerere.rikkahub.data.model.MediaCreationParams
+import me.rerere.rikkahub.data.model.MediaModelGroup
+import me.rerere.rikkahub.data.model.discoverMediaModels
+import me.rerere.rikkahub.data.model.mediaModelCatalog
+import me.rerere.rikkahub.data.model.withMediaModel
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.model.getStoredAssistantOf
+import me.rerere.rikkahub.service.saveEditedParts
+import me.rerere.rikkahub.ui.components.context.RequestDraft
 import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
@@ -74,6 +89,7 @@ class ChatVM(
     private val context: Application,
     private val settingsStore: SettingsStore,
     private val chatService: ChatService,
+    private val providerManager: ProviderManager,
     val updateChecker: UpdateChecker,
     private val filesManager: FilesManager,
     private val favoriteRepository: FavoriteRepository,
@@ -87,6 +103,69 @@ class ChatVM(
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
     val inputState = ChatInputState()
+
+    // 媒体模式只属于当前输入框；有未发出的草稿时一起恢复，不改助手和会话的对话模型。
+    private val _mediaModelId = MutableStateFlow<Uuid?>(null)
+    val mediaModelId = _mediaModelId.asStateFlow()
+    private val _mediaParams = MutableStateFlow(MediaCreationParams())
+    val mediaParams = _mediaParams.asStateFlow()
+
+    private fun ChatDraft.forMode(id: Uuid?, params: MediaCreationParams): ChatDraft =
+        if (id == null || isEmpty() || editingMessageId != null) this else copy(mediaModelId = id, mediaParams = params)
+
+    fun setMediaModel(id: Uuid?) {
+        if (_mediaModelId.value != id) {
+            _mediaParams.value = MediaCreationParams()
+            _mediaModelId.value = id
+        }
+    }
+
+    fun setMediaParams(params: MediaCreationParams) {
+        _mediaParams.value = params
+    }
+
+    suspend fun discoverMediaModels(group: MediaModelGroup): List<Model> =
+        settingsStore.awaitLoaded().discoverMediaModels(group, providerManager)
+
+    suspend fun selectRemoteMediaModel(group: MediaModelGroup, model: Model) {
+        settingsStore.update { it.withMediaModel(group, model) }
+        val id = withContext(Dispatchers.Default) {
+            settingsStore.settingsFlow.value.mediaModelCatalog().groups
+                .first { it.id == group.id && it.unified == group.unified }
+                .models.first { it.kind == MediaKind.IMAGE && it.modelId == model.modelId }.id
+        }
+        setMediaModel(id)
+    }
+
+    fun useMediaAsReference(part: UIMessagePart) {
+        val uri = when (part) {
+            is UIMessagePart.Image -> part.url.toUri()
+            is UIMessagePart.Video -> part.url.toUri()
+            else -> return
+        }
+        // 草稿文件会被独立清理，不能把历史消息拥有的那份文件交给草稿。
+        viewModelScope.launch {
+            val copy = withContext(Dispatchers.IO) {
+                val source = runCatching { uri.toFile().canonicalFile }.getOrNull()
+                if (source == null || source.parentFile != context.filesDir.resolve(FileFolders.UPLOAD).canonicalFile ||
+                    !source.isFile) return@withContext null
+                filesManager.createChatFilesByContents(listOf(uri)).singleOrNull()
+            }
+            when {
+                copy == null -> chatService.addError(
+                    IllegalStateException(context.getString(R.string.media_creation_page_file_missing)),
+                    _conversationId,
+                )
+                part is UIMessagePart.Video -> inputState.addVideos(listOf(copy))
+                else -> inputState.addImages(listOf(copy))
+            }
+        }
+    }
+
+    fun sendMedia(content: List<UIMessagePart>): Boolean {
+        val id = mediaModelId.value ?: return false
+        return chatService.sendMedia(_conversationId, content, id, mediaParams.value)
+    }
 
     // 草稿恢复完成前不保存，否则空输入框会覆盖掉磁盘上的草稿；值为是否恢复出了草稿
     private val draftRestored = CompletableDeferred<Boolean>()
@@ -128,7 +207,9 @@ class ChatVM(
                 inputState.clearInput()
             }
         }
-        snapshotFlow { inputState.toDraft() }
+        combine(snapshotFlow { inputState.toDraft() }, mediaModelId, mediaParams) { draft, id, params ->
+            draft.forMode(id, params)
+        }
             .debounce(DRAFT_SAVE_DEBOUNCE_MS)
             .collect { saveDraft(it) }
     }
@@ -161,6 +242,10 @@ class ChatVM(
         val editingStale = editingId != null && conversation.value.getMessageNodeByMessageId(editingId)
             ?.messages?.firstOrNull { it.id == editingId }?.parts != draft.editingParts
         inputState.restoreDraft(if (editingStale) draft.withoutEditing() else draft)
+        if (draft.mediaModelId != null && !inputState.isEditing()) {
+            setMediaModel(draft.mediaModelId)
+            draft.mediaParams?.let(::setMediaParams)
+        }
         savedDraft = draft
         return true
     }
@@ -206,7 +291,7 @@ class ChatVM(
     // viewModelScope 已经取消，防抖中还没写盘的改动放到 appScope 里写
     private fun flushDraft() {
         if (!draftRestored.isCompleted) return
-        val draft = inputState.toDraft()
+        val draft = inputState.toDraft().forMode(mediaModelId.value, mediaParams.value)
         // 没落库的新会话只有“启动时打开上次的会话”才回得去；IM 模式启动进首页，列表里也没有它
         val reachable = chatService.isConversationPersisted(_conversationId) ||
             (
@@ -246,6 +331,8 @@ class ChatVM(
 
     // 错误状态
     val errors: StateFlow<List<ChatError>> = chatService.errors
+
+    fun retryImageRoute(id: Uuid) = chatService.retryImageRoute(_conversationId, id)
 
     fun dismissError(id: Uuid) = chatService.dismissError(id)
 
@@ -344,10 +431,52 @@ class ChatVM(
     fun handleMessageSend(content: List<UIMessagePart>,answer: Boolean = true) {
         if (content.isEmptyInputMessage()) return
 
-        chatService.sendMessage(_conversationId, content, answer)
+        chatService.sendMessage(_conversationId, withCoreTarget(content), answer)
     }
 
-    suspend fun saveMessageForPreview(content: List<UIMessagePart>) = chatService.saveMessageForPreview(_conversationId, content)
+    private fun withCoreTarget(content: List<UIMessagePart>): List<UIMessagePart> {
+        val target = inputState.coreTarget ?: return content
+        if (!settings.value.isCoreConversation(conversation.value) || inputState.isEditing()) return content
+        return listOf(target.asPart()) + content
+    }
+
+    /** A read-only snapshot, including unsent composer changes but never clearing the input. */
+    internal suspend fun composerRequest(): RequestDraft {
+        val state = settings.value
+        val chat = conversation.value
+        val history = chat.currentMessages
+        val editing = inputState.editingMessage
+        val media = mediaModelId.value != null
+        val parts = inputState.getContents()
+        val draft = when {
+            media || parts.isEmptyInputMessage() -> null
+            editing != null -> history.firstOrNull { it.id == editing }?.saveEditedParts(parts, null)
+            else -> chatService.prepareUserMessage(state.getStoredAssistantOf(chat), withCoreTarget(parts))
+        }
+        val combined = when {
+            draft == null -> history
+            editing == null -> history + draft
+            else -> history.map { if (it.id == editing) draft else it }
+        }
+        return RequestDraft(
+            settings = state,
+            conversation = chat,
+            fragment = draft?.let(::listOf) ?: history,
+            history = combined,
+            label = if (draft != null) "输入草稿" else "分支原文",
+            description = when {
+                media -> "当前分支的对话请求，不含媒体创作草稿。"
+                draft != null -> "已计入输入框的修改。预览不会保存消息、清空草稿或发送请求。"
+                combined.isEmpty() -> "试填一条用户消息即可查看当前助手的请求，不写入聊天。"
+                else -> "按当前分支和助手配置组装。可以试填一条新消息，不写入聊天。"
+            },
+            sample = draft == null,
+            startFull = true,
+        )
+    }
+
+    suspend fun saveMessageForPreview(content: List<UIMessagePart>) =
+        chatService.saveMessageForPreview(_conversationId, withCoreTarget(content))
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
         viewModelScope.launch {

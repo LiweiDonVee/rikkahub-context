@@ -29,31 +29,81 @@ suspend fun TextGenerationParams.prepareRequest(protocol: String, endpoint: Stri
 /** Send JSON edits unchanged; the response stream mode must match the selected decoder. */
 fun validateRequestEdit(original: String, edited: String) {
     val before = json.parseToJsonElement(original) as? JsonObject ?: error("Original request must be an object")
+    if (original == edited) return
     val after = json.parseToJsonElement(edited) as? JsonObject ?: error("Request must be a JSON object")
-    require(!before.containsKey("stream") || before["stream"] == after["stream"]) { "Change stream mode in conversation settings and rebuild the preview" }
+    require(
+        !before.containsKey("stream") || before["stream"] == after["stream"]
+    ) { "Change stream mode in conversation settings and rebuild the preview" }
 }
 
 @Serializable
 data class SanitizedRequest(val body: String, val redactedPaths: List<String>)
 
-/** Headers and URL queries are never stored. Credentials in custom JSON fields are redacted explicitly. */
-fun sanitizeRequest(body: String): SanitizedRequest {
-    val redacted = mutableListOf<String>()
-    val secretKeys = setOf("authorization", "proxyauthorization", "apikey", "xapikey", "xgoogapikey", "accesstoken", "refreshtoken", "clientsecret", "password", "cookie", "setcookie")
-    fun redact(value: JsonElement, path: String): JsonElement = when (value) {
-        is JsonObject -> JsonObject(value.mapValues { (key, child) ->
-            val location = "$path/${key.replace("~", "~0").replace("/", "~1")}"
-            if (key.lowercase().filter { it.isLetterOrDigit() } in secretKeys) {
-                redacted += location
-                JsonPrimitive("[REDACTED]")
-            } else redact(child, location)
-        })
-        is JsonArray -> JsonArray(value.mapIndexed { index, child -> redact(child, "$path/$index") })
-        else -> value
+private val secretKeys = setOf(
+    "authorization", "proxyauthorization", "apikey", "xapikey", "xgoogapikey", "accesstoken",
+    "refreshtoken", "clientsecret", "password", "cookie", "setcookie",
+)
+
+/** The inspection tree and the exact reviewed bytes always belong to the same body. */
+class ParsedRequestBody(private val raw: String) {
+    val root: JsonElement = json.parseToJsonElement(raw)
+
+    /** Headers and URL queries are never stored. Only copy containers that contain a redaction. */
+    fun sanitized(): SanitizedRequest {
+        val redacted = mutableListOf<String>()
+        val path = ArrayDeque<Any>()
+        fun redact(value: JsonElement): JsonElement = when (value) {
+            is JsonObject -> {
+                var copy: MutableMap<String, JsonElement>? = null
+                for ((key, child) in value) {
+                    val lower = key.lowercase()
+                    val normalized = if (lower.all(
+                            Char::isLetterOrDigit
+                        )) {
+                        lower
+                    } else {
+                        lower.filter(Char::isLetterOrDigit)
+                    }
+                    val secret = normalized in secretKeys
+                    if (!secret && child is JsonPrimitive) continue
+                    path.addLast(key)
+                    val safe = if (secret) {
+                        redacted +=
+                            path.joinToString("/", prefix = "/") { it.toString().replace("~", "~0").replace("/", "~1") }
+                        JsonPrimitive("[REDACTED]")
+                    } else {
+                        redact(child)
+                    }
+                    path.removeLast()
+                    if (safe !== child) {
+                        if (copy == null) copy = value.toMutableMap()
+                        copy[key] = safe
+                    }
+                }
+                copy?.let(::JsonObject) ?: value
+            }
+            is JsonArray -> {
+                var copy: MutableList<JsonElement>? = null
+                for ((index, child) in value.withIndex()) {
+                    if (child is JsonPrimitive) continue
+                    path.addLast(index)
+                    val safe = redact(child)
+                    path.removeLast()
+                    if (safe !== child) {
+                        if (copy == null) copy = value.toMutableList()
+                        copy[index] = safe
+                    }
+                }
+                copy?.let(::JsonArray) ?: value
+            }
+            else -> value
+        }
+        val sanitized = redact(root)
+        return SanitizedRequest(if (redacted.isEmpty()) raw else sanitized.toString(), redacted)
     }
-    val sanitized = redact(json.parseToJsonElement(body), "")
-    return SanitizedRequest(if (redacted.isEmpty()) body else sanitized.toString(), redacted)
 }
+
+fun sanitizeRequest(body: String): SanitizedRequest = ParsedRequestBody(body).sanitized()
 
 fun sanitizedEndpoint(endpoint: String): String = URI(endpoint).let {
     URI(it.scheme, null, it.host, it.port, it.path, null, null).toString()

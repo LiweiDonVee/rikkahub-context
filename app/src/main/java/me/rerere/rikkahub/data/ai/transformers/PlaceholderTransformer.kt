@@ -111,36 +111,32 @@ object PlaceholderTransformer : InputMessageTransformer, KoinComponent {
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
-        val settingsStore = get<SettingsStore>()
-        return messages.map {
-            it.copy(
-                parts = it.parts.map { part ->
-                    if (part is UIMessagePart.Text) {
-                        part.copy(
-                            text = replacePlaceholders(text = part.text, ctx = ctx, settingsStore = settingsStore)
-                        )
-                    } else {
-                        part
+        val context = PlaceholderCtx(ctx.context, get<SettingsStore>(), ctx.model, ctx.assistant)
+        var changed: MutableList<UIMessage>? = null
+        messages.forEachIndexed { index, message ->
+            var parts: MutableList<UIMessagePart>? = null
+            message.parts.forEachIndexed { partIndex, part ->
+                if (part is UIMessagePart.Text && '{' in part.text) {
+                    val text = replacePlaceholders(part.text, context)
+                    if (text != part.text) {
+                        val edited = parts ?: message.parts.toMutableList().also { parts = it }
+                        edited[partIndex] = part.copy(text = text)
                     }
                 }
-            )
+            }
+            parts?.let {
+                val output = changed ?: messages.toMutableList().also { list -> changed = list }
+                output[index] = message.copy(parts = it)
+            }
         }
+        return changed ?: messages
     }
 
-    private fun replacePlaceholders(
-        text: String,
-        ctx: TransformerContext,
-        settingsStore: SettingsStore
-    ): String {
+    private fun replacePlaceholders(text: String, ctx: PlaceholderCtx): String {
         var result = text
-
-        val ctx = PlaceholderCtx(
-            context = ctx.context,
-            settingsStore = settingsStore,
-            model = ctx.model,
-            assistant = ctx.assistant
-        )
         defaultProvider.placeholders.forEach { (key, placeholderInfo) ->
+            // Keep the original order: a replacement can introduce a later placeholder.
+            if (!result.contains("{$key}", ignoreCase = true)) return@forEach
             val value = placeholderInfo.resolver(ctx)
             result = result
                 .replace(oldValue = "{{$key}}", newValue = value, ignoreCase = true)

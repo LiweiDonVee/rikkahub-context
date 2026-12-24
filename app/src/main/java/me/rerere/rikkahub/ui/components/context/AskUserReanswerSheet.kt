@@ -45,6 +45,35 @@ import kotlin.uuid.Uuid
 
 internal data class AskUserHistoryAnchor(val messageId: Uuid, val partIndex: Int, val tool: UIMessagePart.Tool)
 
+/** Edit an authored answer without calling the live chat or creating a branch. */
+@Composable
+internal fun ModeAnswerSheet(
+    tool: UIMessagePart.Tool?,
+    onDismiss: () -> Unit,
+    onApply: (String) -> Unit,
+) {
+    val questions = remember(tool) { tool?.askUserQuestions().orEmpty() }
+    val previous = remember(tool) { tool?.askUserDraft(questions).orEmpty() }
+    var draft by rememberAskUserDraft(questions, previous)
+    ContextSheet(onDismiss) {
+        Text("重新回答", Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            if (questions.isEmpty()) {
+                Text("请在参数中填写 questions 数组，每题需要 id 和 question。也可以直接编辑工具结果。")
+            } else AskUserAnswerFields(questions, draft) { draft = it }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().imePadding().padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            FilledTonalButton(onClick = onDismiss) { Text("取消回答") }
+            Button(enabled = questions.hasAnswers(draft), onClick = { onApply(questions.askUserAnswer(draft).answer) }) {
+                Text("应用回答")
+            }
+        }
+    }
+}
+
 @Composable
 internal fun AskUserReanswerSheet(
     conversationId: Uuid,

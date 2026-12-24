@@ -35,13 +35,6 @@ data class MediaModelGroup(
 )
 
 sealed interface MediaCreationModelSelection {
-    /** Only the OpenAI Images protocol can request a URL in place of the image payload. */
-    val canRequestImageUrl: Boolean
-        get() = when (this) {
-            is Media -> provider is MediaGenerationProviderSetting.OpenAI && model.kind == MediaKind.IMAGE
-            is Unified -> provider is ProviderSetting.OpenAI && route == ImageGenerationRoute.IMAGES && adapter == null
-        }
-
     val providerId: Uuid
     val providerName: String
     val model: MediaGenerationModel
@@ -51,6 +44,7 @@ sealed interface MediaCreationModelSelection {
         val provider: MediaGenerationProviderSetting,
         override val model: MediaGenerationModel,
         override val capabilities: MediaGenerationCapabilities,
+        val route: ImageGenerationRoute = ImageGenerationRoute.IMAGES,
     ) : MediaCreationModelSelection {
         override val providerId get() = provider.id
         override val providerName get() = provider.name
@@ -104,11 +98,13 @@ sealed interface MediaCreationModelSelection {
 }
 
 private val imagesCapabilities = MediaGenerationCapabilities(
+    openAiImageOptions = true,
     parameters = setOf(MediaGenerationParameter.COUNT, MediaGenerationParameter.RESOLUTION),
     imageRoles = setOf(ImageRole.REFERENCE),
     requiresPrompt = true,
 )
-private val chatCapabilities = imagesCapabilities.copy(
+internal val chatCapabilities = imagesCapabilities.copy(
+    openAiImageOptions = false,
     parameters = setOf(MediaGenerationParameter.RESOLUTION, MediaGenerationParameter.ASPECT_RATIO),
 )
 
@@ -192,9 +188,9 @@ class MediaModelCatalog(
     }
 
     /** 独立提供商可以继续轮询已经提交的任务，即使当时使用的模型后来从列表移除了。 */
-    fun resolve(record: MediaCreationRecord): MediaCreationModelSelection? = find(record)
-        ?: media.find { it.id == record.providerId }
-            ?.selection(MediaGenerationModel(record.modelId, record.kind))
+    fun resolve(record: MediaCreationRecord): MediaCreationModelSelection? =
+        (find(record) ?: media.find { it.id == record.providerId }
+            ?.selection(MediaGenerationModel(record.modelId, record.kind)))?.withImageRoute(record.params.routeOverride)
 }
 
 fun Settings.mediaModelCatalog() = MediaModelCatalog(mediaGenerationProviders, providers)

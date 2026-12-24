@@ -197,12 +197,11 @@ internal class InteractionsAPI(
 
         val outputsImage = params.model.outputModalities.contains(Modality.IMAGE)
 
-        val systemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
-        if (systemMessage != null && !outputsImage) {
-            put(
-                "system_instruction",
-                systemMessage.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
-            )
+        val systemMessages = messages.filter { it.role == MessageRole.SYSTEM }
+        if (systemMessages.isNotEmpty() && !outputsImage) {
+            put("system_instruction", systemMessages.joinToString("\n") { message ->
+                message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+            })
         }
 
         put("input", buildInput(messages))

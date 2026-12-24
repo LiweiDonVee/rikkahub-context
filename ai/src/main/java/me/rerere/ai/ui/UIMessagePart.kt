@@ -2,6 +2,7 @@ package me.rerere.ai.ui
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.util.json
@@ -82,7 +83,13 @@ sealed class UIMessagePart {
     data class Text(
         val text: String,
         override var metadata: JsonObject? = null
-    ) : UIMessagePart()
+    ) : UIMessagePart() {
+        // Text is immutable, metadata is not. Cache only this string property on demand.
+        @Transient
+        private var literal: Boolean? = null
+
+        internal fun hasLiteralText(): Boolean = literal ?: ('{' !in text).also { literal = it }
+    }
 
     @Serializable
     @SerialName("image")

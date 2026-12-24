@@ -45,6 +45,20 @@ class MessageFtsManagerTest {
     }
 
     @Test
+    fun tiedHitsPageBeyondTheDefaultLimit() = runBlocking {
+        val messages = Array(57) { UIMessage.user("pagination") }
+        save(conversation("matching", *messages), insert = true)
+        save(conversation("other", UIMessage.user("pagination")).copy(assistantId = Uuid.random()), insert = true)
+        val ids = listOf(assistantId.toString())
+        val expected = messages.map { it.id.toString() }
+        assertEquals(expected.take(50), fts.search("pagination", assistantIds = ids).map { it.messageId })
+        val pages = (0..60 step 10).flatMap { offset ->
+            fts.search("pagination", assistantIds = ids, offset = offset, limit = 10)
+        }
+        assertEquals(expected, pages.map { it.messageId })
+    }
+
+    @Test
     fun savingOnlyRewritesChangedMessages() = runBlocking {
         val apple = UIMessage.user("apple pie")
         val banana = UIMessage.assistant("banana split")

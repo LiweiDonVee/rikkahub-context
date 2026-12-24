@@ -91,7 +91,7 @@ class GrokProvider(
     private val credentials: AccountCredentialProvider,
 ) : Provider<ProviderSetting.Grok> {
     private val client = client.withAccountAuthenticator(credentials)
-    private val responseAPI = ResponseAPI(this.client)
+    internal val responseAPI = ResponseAPI(this.client)
 
     override suspend fun listModels(providerSetting: ProviderSetting.Grok): List<Model> = coroutineScope {
         // 两个目录拿到一个就够用

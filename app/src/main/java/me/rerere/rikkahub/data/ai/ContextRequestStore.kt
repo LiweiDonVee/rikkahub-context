@@ -15,8 +15,8 @@ import me.rerere.ai.context.ContextMessageState
 import me.rerere.ai.context.ContextSelection
 import me.rerere.ai.context.ContextSource
 import me.rerere.ai.context.inspectReasoningDelivery
+import me.rerere.ai.provider.ParsedRequestBody
 import me.rerere.ai.provider.RequestControl
-import me.rerere.ai.provider.sanitizeRequest
 import me.rerere.ai.provider.sanitizedEndpoint
 import me.rerere.ai.provider.validateRequestEdit
 import me.rerere.ai.ui.UIMessage
@@ -101,9 +101,13 @@ class RequestReviewGate {
 
 class ContextRequestStore(val dao: ContextRequestDAO) {
     fun observe(conversationId: Uuid) = dao.observe(conversationId.toString())
-    suspend fun body(id: String) = dao.bodyChunks(id).joinToString("")
+    suspend fun body(id: String) = withContext(Dispatchers.Default) { dao.bodyChunks(id).joinArchive() }
 
-    suspend fun response(runId: String) = dao.responseChunks(runId).joinToString("")
+    suspend fun response(runId: String) = withContext(Dispatchers.Default) { dao.responseChunks(runId).joinArchive() }
+
+    private fun List<String>.joinArchive() = singleOrNull() ?: buildString(sumOf { it.length }) {
+        this@joinArchive.forEach { append(it) }
+    }
 
     suspend fun finish(runId: Uuid, conversationId: Uuid, status: String, response: UIMessage?) = withContext(
         Dispatchers.IO
@@ -132,16 +136,18 @@ class ContextRequestStore(val dao: ContextRequestDAO) {
         private val current = AtomicReference<Pair<String, String>?>(null)
 
         override suspend fun prepare(protocol: String, endpoint: String, serializedBody: String): String {
-            val delivery = inspectReasoningDelivery(messages, protocol, serializedBody)
+            val original = ParsedRequestBody(serializedBody)
+            val delivery = inspectReasoningDelivery(messages, protocol, original.root)
             val finalBody = gate?.review(protocol, endpoint, serializedBody, reviewPurpose, delivery.notices, worldInfo)
                 ?: serializedBody
             val edited = serializedBody != finalBody
             if (edited) validateRequestEdit(serializedBody, finalBody)
+            val parsed = if (edited) ParsedRequestBody(finalBody) else original
             val omissions = if (edited) {
                 inspectReasoningDelivery(
                     messages,
                     protocol,
-                    finalBody
+                    parsed.root
                 ).omissions
             } else {
                 delivery.omissions
@@ -150,17 +156,15 @@ class ContextRequestStore(val dao: ContextRequestDAO) {
             val sentModel = if (protocol == "google_generate_content") {
                 model
             } else {
-                ((JsonInstant.parseToJsonElement(
-                    finalBody
-                ) as? JsonObject)?.get("model") as? JsonPrimitive)?.contentOrNull
-                    ?: model
+                ((parsed.root as? JsonObject)?.get("model") as? JsonPrimitive)?.contentOrNull ?: model
             }
-            val safe = sanitizeRequest(finalBody)
+            val safe = parsed.sanitized()
+            val conversationKey = conversationId.toString()
             val id = Uuid.random().toString()
             dao.save(
                 ContextRequestEntity(
                     id = id,
-                    conversationId = conversationId.toString(),
+                    conversationId = conversationKey,
                     runId = runId.toString(),
                     responseMessageId = responseMessageId.toString(),
                     protocol = protocol,
@@ -180,8 +184,8 @@ class ContextRequestStore(val dao: ContextRequestDAO) {
                                     "context_skill_name"
                                 ) as? JsonPrimitive)?.content
                                 ContextSource(
-                                    conversationId.toString(),
-                                    message.id.toString(),
+                                    conversationKey,
+                                    message.contextKey,
                                     index,
                                     description = if (message.isSynthetic) {
                                         "Generated instructions / transformer"
@@ -195,7 +199,7 @@ class ContextRequestStore(val dao: ContextRequestDAO) {
                         }
                     } + worldInfo.map { description ->
                         ContextSource(
-                            conversationId.toString(),
+                            conversationKey,
                             "",
                             description = description,
                             kind = TAVERN_WORLD_INFO_SOURCE
@@ -235,7 +239,7 @@ class ContextRequestStore(val dao: ContextRequestDAO) {
 private fun sha256(value: String): String = MessageDigest.getInstance(
     "SHA-256"
 ).digest(value.toByteArray(Charsets.UTF_8))
-    .joinToString("") { "%02x".format(it) }
+    .toHexString()
 
 class ContextRequestInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {

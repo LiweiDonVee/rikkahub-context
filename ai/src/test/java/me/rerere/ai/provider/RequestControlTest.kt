@@ -44,6 +44,17 @@ class RequestControlTest {
         assertEquals("https://example.test/v1", sanitizedEndpoint("https://user:pass@example.test/v1?key=secret#token"))
     }
 
+    @Test fun `redaction preserves the inspection tree and escapes nested JSON pointers`() {
+        val raw = """{"a~/b":[{"API-key":"private"},{"x_goog_api_key":{"nested":"private"}},{"kept":[1,true]}],"password":null}"""
+        val parsed = ParsedRequestBody(raw)
+        val result = parsed.sanitized()
+        assertEquals(listOf("/a~0~1b/0/API-key", "/a~0~1b/1/x_goog_api_key", "/password"), result.redactedPaths)
+        assertFalse(result.body.contains("private"))
+        assertTrue(result.body.contains("""{"kept":[1,true]}"""))
+        assertEquals(raw, parsed.root.toString())
+        assertEquals(result, parsed.sanitized())
+    }
+
     @Test fun `unredacted snapshots preserve exact wire body`() {
         val body = "{ \n \"messages\": [ { \"content\": \"line\\nnext\" } ] }"
         assertEquals(body, sanitizeRequest(body).body)

@@ -161,28 +161,21 @@ fun ExtensionSelector(
                 }
 
                 ExtensionTab.SKILLS -> {
-                    if (skills.isNotEmpty()) {
-                        SkillsContent(
-                            skills = skills,
-                            enabledSkills = assistant.enabledSkills,
-                            onToggle = { name, checked ->
-                                val newSkills = if (checked) {
-                                    assistant.enabledSkills + name
-                                } else {
-                                    assistant.enabledSkills - name
-                                }
-                                onUpdate(assistant.copy(enabledSkills = newSkills))
-                            },
-                            onManage = onNavigateToSkills,
-                        )
-                    } else {
-                        ExtensionEmptyState(
-                            message = stringResource(R.string.extension_selector_skills_empty),
-                            buttonText = stringResource(R.string.extension_selector_go_to_skills),
-                            onAction = onNavigateToSkills,
-                            icon = tab.icon,
-                        )
-                    }
+                    SkillsContent(
+                        skills = skills,
+                        enabledSkills = assistant.enabledSkills,
+                        enableAuthoring = assistant.enableSkillAuthoring,
+                        onAuthoringChange = { onUpdate(assistant.copy(enableSkillAuthoring = it)) },
+                        onToggle = { name, checked ->
+                            val newSkills = if (checked) {
+                                assistant.enabledSkills + name
+                            } else {
+                                assistant.enabledSkills - name
+                            }
+                            onUpdate(assistant.copy(enabledSkills = newSkills))
+                        },
+                        onManage = onNavigateToSkills,
+                    )
                 }
             }
         }

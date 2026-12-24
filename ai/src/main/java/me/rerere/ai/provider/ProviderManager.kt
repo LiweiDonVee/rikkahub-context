@@ -1,6 +1,7 @@
 package me.rerere.ai.provider
 
 import android.content.Context
+import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.providers.chatgpt.ChatGPTProvider
 import me.rerere.ai.provider.providers.claude.ClaudeProvider
 import me.rerere.ai.provider.providers.google.GoogleProvider
@@ -11,8 +12,11 @@ import me.rerere.ai.util.ImageEncodeCache
 import me.rerere.common.http.GeneratedImages
 import me.rerere.common.http.await
 import me.rerere.common.http.readImageFiles
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 
 /**
@@ -44,12 +48,39 @@ class ProviderManager(
         directory: File,
     ): GeneratedImages {
         val request = when (setting) {
-            is ProviderSetting.OpenAI -> openAI.chatCompletionsAPI.buildNonStreamingRequest(setting, messages, params)
+            is ProviderSetting.OpenAI -> {
+                val chat = openAI.chatCompletionsAPI.buildNonStreamingRequest(setting, messages, params)
+                // Like the Images route, respect a custom Authorization header and the body's actual encoding.
+                chat.newBuilder().apply {
+                    chat.headers("Authorization").firstOrNull()?.let { header("Authorization", it) }
+                    removeHeader("Content-Type")
+                }.build()
+            }
             is ProviderSetting.Google -> (getProvider("google") as GoogleProvider)
                 .buildNonStreamingRequest(setting, messages, params)
             else -> error("Unsupported chat image provider")
         }
         return receiveImages(request, directory)
+    }
+
+    fun renderImageGenerationBody(setting: ProviderSetting.OpenAI, params: ImageGenerationParams): RequestBody =
+        openAI.buildImageGenerationBody(setting, params)
+
+    fun renderImageEditBody(setting: ProviderSetting.OpenAI, params: ImageEditParams): RequestBody =
+        openAI.buildImageEditBody(setting, params)
+
+    // The caller also encodes local references before the adapter sees the message.
+    suspend fun renderChatImageBody(
+        setting: ProviderSetting,
+        messages: () -> List<UIMessage>,
+        params: TextGenerationParams,
+    ): RequestBody = withContext(ImageEncodeCache.withoutDiskCache()) {
+        renderRequestBody(
+            setting,
+            messages(),
+            params,
+            stream = false
+        ).body.toRequestBody("application/json".toMediaType())
     }
 
     private val openAI get() = getProvider("openai") as OpenAIProvider

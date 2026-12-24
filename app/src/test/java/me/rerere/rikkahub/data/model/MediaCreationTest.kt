@@ -1,7 +1,9 @@
 package me.rerere.rikkahub.data.model
 
+import me.rerere.ai.registry.ImageGenerationRoute
 import me.rerere.mediagen.model.ImageRole
 import me.rerere.mediagen.model.MediaGenerationInput
+import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaKind
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.mediagen.provider.capabilities
@@ -146,7 +148,12 @@ class MediaCreationTest {
     fun `request maps assets to inputs and drops unsupported params`() {
         val request = buildMediaGenerationRequest(
             prompt = "镜头缓慢推近",
-            params = MediaCreationParams(count = 2, resolution = "1080p", durationSeconds = 5, promptEnhancement = true),
+            params = MediaCreationParams(
+                count = 2,
+                resolution = "1080p",
+                durationSeconds = 5,
+                promptEnhancement = true
+            ),
             assets = listOf(image("media/first.png", ImageRole.FIRST_FRAME), video("media/clip.mp4")),
             inputUrls = listOf("https://s3.example.com/first.png", "https://s3.example.com/clip.mp4"),
             capabilities = volcengineVideo,
@@ -185,5 +192,61 @@ class MediaCreationTest {
         assertEquals("雪山下的小木屋", deriveMediaCreationTitle("\n  雪山下的小木屋  \n黄昏，暖色灯光"))
         assertEquals("a".repeat(24), deriveMediaCreationTitle("a".repeat(40)))
         assertEquals("", deriveMediaCreationTitle("   "))
+    }
+
+    @Test
+    fun imageSettingsStayOnTheSelectedProtocol() {
+        val params = MediaCreationParams(
+            count = 2,
+            resolution = "1024x1024",
+            quality = "high",
+            outputFormat = "png",
+            outputCompression = 82,
+            background = "transparent",
+            inputFidelity = "high",
+            editImageField = "image[]",
+        )
+        fun body(value: MediaCreationParams, edit: Boolean = true) = buildMediaGenerationRequest(
+            "prompt",
+            value,
+            if (edit) listOf(image("a")) else emptyList(),
+            if (edit) listOf("a") else emptyList(),
+            openAIImage,
+        )
+        assertEquals(setOf("quality", "output_format", "background"), body(params, false).extraParameters.keys)
+        assertEquals(
+            setOf("quality", "output_format", "background", "input_fidelity"),
+            body(params).extraParameters.keys
+        )
+        assertFalse(body(params.copy(outputFormat = "jpeg")).extraParameters.containsKey("background"))
+        val minimal = body(params.copy(minimalRequest = true))
+        assertNull(minimal.count)
+        assertNull(minimal.resolution)
+        assertEquals("image[]", minimal.editImageField)
+        assertTrue(minimal.extraParameters.isEmpty())
+        assertNull(params.supportedBy(volcengineVideo).quality)
+        assertNull(params.supportedBy(chatCapabilities).outputFormat)
+    }
+
+    @Test
+    fun imageRouteOverridesAreLocalAndDoNotMislabelGatewayFailures() {
+        val model = MediaGenerationModel("gpt-image-2", MediaKind.IMAGE)
+        val source = MediaGenerationProviderSetting.OpenAI(models = listOf(model))
+        val official = MediaModelCatalog(listOf(source), emptyList()).selections.single()
+        assertNull(official.alternateImageRoute)
+        assertFalse(official.canRequestImageUrl)
+        assertFalse(official.imageOptions!!.supportsTransparency)
+        val relay = MediaModelCatalog(listOf(source.copy(baseUrl = "https://example.invalid/v1")), emptyList())
+            .selections.single()
+        val other = relay.withImageRoute(ImageGenerationRoute.CHAT)
+        assertEquals(relay.providerId, other.providerId)
+        assertNull(other.imageOptions)
+        assertEquals(ImageGenerationRoute.IMAGES, other.alternateImageRoute)
+        assertEquals(ImageGenerationRoute.CHAT, relay.alternateImageRoute)
+        assertTrue(isImageRouteRejection("HTTP 404：unsupported endpoint"))
+        assertTrue(isImageRouteRejection("HTTP 200 / provider unsupported_endpoint"))
+        listOf("HTTP 502", "HTTP 200 / provider 502", "HTTP 401", "HTTP 429", "HTTP 200 / read/decode").forEach {
+            assertFalse(isImageRouteRejection(it))
+        }
     }
 }

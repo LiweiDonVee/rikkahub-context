@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import me.rerere.ai.registry.ImageGenerationRoute
 import me.rerere.mediagen.model.ImageRole
 import me.rerere.mediagen.model.MediaGenerationInput
 import me.rerere.mediagen.model.MediaGenerationRequest
@@ -69,6 +72,15 @@ data class MediaCreationParams(
     val watermark: Boolean? = null,
     val seed: Long? = null,
     val promptEnhancement: Boolean? = null,
+    val quality: String? = null,
+    val outputFormat: String? = null,
+    val outputCompression: Int? = null,
+    val background: String? = null,
+    val complexity: String? = null,
+    val inputFidelity: String? = null,
+    val minimalRequest: Boolean = false,
+    val editImageField: String? = null,
+    val routeOverride: ImageGenerationRoute? = null,
 )
 
 /**
@@ -157,7 +169,8 @@ data class MediaCreationNode(
 fun MediaCreationParams.supportedBy(capabilities: MediaGenerationCapabilities): MediaCreationParams {
     fun <T> T?.takeIfSupported(parameter: MediaGenerationParameter): T? =
         takeIf { parameter in capabilities.parameters }
-    return MediaCreationParams(
+    val base = if (capabilities.openAiImageOptions) this else MediaCreationParams(routeOverride = routeOverride)
+    return base.copy(
         count = count.takeIfSupported(MediaGenerationParameter.COUNT),
         resolution = resolution?.takeIf(String::isNotBlank).takeIfSupported(MediaGenerationParameter.RESOLUTION),
         aspectRatio = aspectRatio?.takeIf(String::isNotBlank).takeIfSupported(MediaGenerationParameter.ASPECT_RATIO),
@@ -178,7 +191,7 @@ fun MediaCreationParams.withRequired(
 ): MediaCreationParams {
     fun <T> T?.orRequired(parameter: MediaGenerationParameter, default: T?): T? =
         this ?: default.takeIf { parameter in capabilities.requiredParameters }
-    return MediaCreationParams(
+    return copy(
         count = count.orRequired(MediaGenerationParameter.COUNT, defaults.count),
         resolution = resolution?.takeIf(String::isNotBlank)
             .orRequired(MediaGenerationParameter.RESOLUTION, defaults.resolution),
@@ -244,7 +257,9 @@ fun buildMediaGenerationRequest(
     capabilities: MediaGenerationCapabilities,
 ): MediaGenerationRequest {
     require(assets.size == inputUrls.size) { "assets and inputUrls must have the same size" }
-    val supported = params.supportedBy(capabilities)
+    val supported = params.supportedBy(capabilities).let {
+        if (it.minimalRequest) MediaCreationParams(editImageField = it.editImageField) else it
+    }
     return MediaGenerationRequest(
         prompt = prompt.takeIf(String::isNotBlank),
         inputs = assets.zip(inputUrls) { asset, url ->
@@ -261,6 +276,18 @@ fun buildMediaGenerationRequest(
         watermark = supported.watermark,
         seed = supported.seed,
         promptEnhancement = supported.promptEnhancement,
+        editImageField = supported.editImageField?.takeIf { assets.isNotEmpty() },
+        extraParameters = buildJsonObject {
+            supported.quality?.let { put("quality", it) }
+            supported.outputFormat?.let { put("output_format", it) }
+            if (supported.outputFormat == "jpeg" || supported.outputFormat == "webp") {
+                supported.outputCompression?.takeIf { it in 0..100 }?.let { put("output_compression", it) }
+            }
+            supported.background?.takeUnless { it == "transparent" && supported.outputFormat == "jpeg" }
+                ?.let { put("background", it) }
+            supported.complexity?.let { put("complexity", it) }
+            if (assets.isNotEmpty()) supported.inputFidelity?.let { put("input_fidelity", it) }
+        },
     )
 }
 

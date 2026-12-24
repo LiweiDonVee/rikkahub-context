@@ -17,8 +17,10 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
+        if (messages.none { message -> message.parts.any { it is UIMessagePart.Document } }) return messages
         return withContext(Dispatchers.IO) {
             messages.map { message ->
+                if (message.parts.none { it is UIMessagePart.Document }) return@map message
                 message.copy(
                     parts = message.parts.toMutableList().apply {
                         val documents = filterIsInstance<UIMessagePart.Document>()
@@ -33,7 +35,7 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                                   $content
                                   ```
                                   </UploadFile>
-                                  """.trimMargin()
+                                """.trimMargin()
                                 add(0, UIMessagePart.Text(prompt))
                             }
                         }

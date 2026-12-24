@@ -111,6 +111,9 @@ import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.account.preserveCredential
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.ui.components.context.DraftRequestSheet
+import me.rerere.rikkahub.ui.components.context.RequestDraft
 import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
 import me.rerere.rikkahub.ui.components.ai.ModelAbilityTag
 import me.rerere.rikkahub.ui.components.ai.ModelModalityTag
@@ -135,10 +138,12 @@ import me.rerere.rikkahub.ui.components.ui.cardGroupItemShape
 import me.rerere.rikkahub.ui.components.ui.longPressReorder
 import me.rerere.rikkahub.ui.components.ui.rememberShareSheetState
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.ui.pages.assistant.detail.CustomBodies
 import me.rerere.rikkahub.ui.pages.assistant.detail.CustomHeaders
+import me.rerere.rikkahub.ui.pages.assistant.detail.presetRequestDraft
 import me.rerere.rikkahub.ui.pages.setting.components.ProviderConfigure
 import me.rerere.rikkahub.ui.pages.setting.components.ProviderConnectionTestDialog
 import me.rerere.rikkahub.ui.pages.setting.components.SettingProviderQuotaQuery
@@ -574,7 +579,24 @@ private fun ModelList(
 }
 
 @Composable
-private fun ModelSettingsForm(
+private fun ModelRequestPreview(parent: ProviderSetting, model: Model) {
+    val settings = LocalSettings.current
+    var inspect by remember(model.id) { mutableStateOf<RequestDraft?>(null) }
+    TextButton(enabled = model.modelId.isNotBlank(), onClick = {
+        val provider = parent.copyProvider(models = parent.models.filterNot { it.id == model.id } + model)
+        val snapshot = settings.copy(providers = listOf(provider) + settings.providers.filterNot { it.id == parent.id })
+        val assistant = settings.getCurrentAssistant().copy(chatModelId = model.id)
+        inspect = presetRequestDraft(
+            snapshot, assistant, assistant.presetMessages, assistant.presetMessages,
+            startFull = true,
+            description = "用当前助手「${assistant.name}」和正在编辑的模型组装，保留助手请求参数。不会切换当前模型。",
+        )
+    }) { Text("查看对话请求") }
+    inspect?.let { draft -> DraftRequestSheet(draft, onDismiss = { inspect = null }) }
+}
+
+@Composable
+internal fun ModelSettingsForm(
     model: Model,
     onModelChange: (Model) -> Unit,
     isEdit: Boolean,
@@ -745,6 +767,9 @@ private fun ModelSettingsForm(
                             )
                         }
 
+                        if (model.type == ModelType.CHAT && parentProvider != null) {
+                            ModelRequestPreview(parentProvider, model)
+                        }
                         CustomHeaders(
                             headers = model.customHeaders,
                             onUpdate = { headers ->

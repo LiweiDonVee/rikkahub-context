@@ -17,6 +17,30 @@ interface ConversationDAO {
                create_at AS createAt, update_at AS updateAt, folder_id AS folderId, preview
         FROM conversationentity
         WHERE (:assistantId IS NULL OR assistant_id = :assistantId)
+          AND (:folderId IS NULL OR folder_id = :folderId)
+          AND title LIKE :pattern ESCAPE '\'
+        ORDER BY update_at DESC, id ASC LIMIT :limit OFFSET :offset
+    """)
+    suspend fun libraryPage(
+        assistantId: String?,
+        pattern: String,
+        offset: Int,
+        limit: Int,
+        folderId: String?,
+    ): List<LightConversationEntity>
+
+    @Query("""
+        SELECT id, assistant_id AS assistantId, title, is_pinned AS isPinned,
+               create_at AS createAt, update_at AS updateAt, folder_id AS folderId, '' AS preview
+        FROM conversationentity WHERE id IN (:ids)
+    """)
+    suspend fun summariesByIds(ids: List<String>): List<LightConversationEntity>
+
+    @Query("""
+        SELECT id, assistant_id AS assistantId, title, is_pinned AS isPinned,
+               create_at AS createAt, update_at AS updateAt, folder_id AS folderId, preview
+        FROM conversationentity
+        WHERE (:assistantId IS NULL OR assistant_id = :assistantId)
           AND (:excludeId IS NULL OR id != :excludeId)
           AND title LIKE :searchPattern ESCAPE '\'
         ORDER BY
@@ -134,8 +158,8 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET is_pinned = :isPinned WHERE id = :id")
     suspend fun updatePinStatus(id: String, isPinned: Boolean)
 
-    @Query("UPDATE conversationentity SET assistant_id = :assistantId, folder_id = '' WHERE id = :id")
-    suspend fun updateAssistantId(id: String, assistantId: String)
+    @Query("UPDATE conversationentity SET assistant_id = :assistantId, folder_id = :folderId WHERE id = :id")
+    suspend fun updateAssistantId(id: String, assistantId: String, folderId: String = "")
 
     @Query("UPDATE conversationentity SET folder_id = :folderId WHERE id = :id")
     suspend fun updateFolderId(id: String, folderId: String)

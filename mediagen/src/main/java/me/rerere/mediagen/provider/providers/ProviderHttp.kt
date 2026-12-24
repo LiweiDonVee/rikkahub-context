@@ -2,10 +2,12 @@ package me.rerere.mediagen.provider.providers
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -17,14 +19,16 @@ import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer
 
 internal val mediaGenerationJson = Json {
     ignoreUnknownKeys = true
     explicitNulls = false
 }
 
-internal val jsonMediaType = "application/json".toMediaType()
+private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
 internal fun bearerRequest(url: String, apiKey: String, customHeaders: Headers? = null): Request.Builder =
     Request.Builder().url(url).apply {
@@ -92,11 +96,15 @@ internal suspend fun OkHttpClient.executeJson(
         }
     }
 
-internal fun Request.Builder.postJson(body: JsonObject): Request.Builder =
-    post(
-        mediaGenerationJson.encodeToString(JsonObject.serializer(), body)
-            .toRequestBody(jsonMediaType)
-    )
+@OptIn(ExperimentalSerializationApi::class)
+internal fun JsonObject.toMediaRequestBody(): RequestBody {
+    // Snapshot the UTF-8 segments once. Retries keep a known length without retaining a JSON string.
+    val buffer = Buffer()
+    mediaGenerationJson.encodeToStream(JsonObject.serializer(), this, buffer.outputStream())
+    return buffer.readByteString().toRequestBody(jsonMediaType)
+}
+
+internal fun Request.Builder.postJson(body: JsonObject): Request.Builder = post(body.toMediaRequestBody())
 
 internal fun JsonObject.string(name: String): String? =
     this[name]?.jsonPrimitive?.contentOrNull

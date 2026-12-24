@@ -149,6 +149,89 @@ class ContextEngineeringTest {
         assertThrows(IllegalStateException::class.java) { validateToolEdit(tool().copy(toolName = "delete"), authorized) }
     }
 
+    @Test fun `request keys follow a new message ID but never enter stored JSON`() {
+        val original = UIMessage.user("a")
+        val before = json.encodeToString(original)
+        assertEquals(original.id.toString(), original.contextKey)
+        assertEquals(before, json.encodeToString(original))
+        val duplicate = original.copy(id = UIMessage.user("b").id)
+        assertEquals(duplicate.id.toString(), duplicate.contextKey)
+        assertTrue(duplicate.contextKey != original.contextKey)
+    }
+
+    @Test fun `partial ordering retains appended messages and never mutates stored history`() {
+        val a = UIMessage.user("a")
+        val b = UIMessage.assistant("b")
+        val c = UIMessage.user("c")
+        val history = listOf(a, b, c)
+        val requested = listOf(b.id.toString())
+        assertEquals(listOf(b, a, c), compileContext(history, ContextSelection(messageOrder = requested)).messages)
+        assertEquals(listOf(b, a, c), orderContextMessages(history, requested + "missing" + requested, strict = false))
+        for (invalid in listOf(requested + requested, requested + "missing")) {
+            assertTrue(runCatching { compileContext(history, ContextSelection(messageOrder = invalid)) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertEquals(listOf(a, b, c), history)
+    }
+
+    @Test fun `limited order ignores absent IDs but rejects repeated retained IDs`() {
+        val a = UIMessage.user("a")
+        val sameId = a.copy(parts = listOf(UIMessagePart.Text("alternative")))
+        val b = UIMessage.user("b")
+        val history = listOf(a, sameId, b)
+        val selection = ContextSelection(messageOrder = listOf("removed", b.contextKey, "removed"))
+        assertEquals(listOf(b, a, sameId), compileContext(history, selection, ignoreMissingOrderIds = true).messages)
+        assertThrows(IllegalArgumentException::class.java) {
+            compileContext(history, selection.copy(messageOrder = listOf(b.contextKey, b.contextKey)), ignoreMissingOrderIds = true)
+        }
+    }
+
+    @Test fun `reused ranks follow edits and new order without storing compiled messages`() {
+        val a = UIMessage.user("first")
+        val b = UIMessage.user("second")
+        val appended = UIMessage.user("new")
+        val order = mutableListOf(b.contextKey, a.contextKey)
+        val selection = ContextSelection(messageOrder = order)
+        val stored = json.encodeToString(selection)
+        assertEquals(listOf(b, a), compileContext(listOf(a, b), selection).messages)
+        assertEquals(stored, json.encodeToString(selection))
+        val replacement = b.copy(parts = listOf(UIMessagePart.Text("changed")))
+        // Repeated full-length histories can change in place or swap branches without
+        // changing length. Revalidate the order instead of retaining old messages.
+        assertEquals(listOf(replacement, a), compileContext(listOf(a, replacement), selection).messages)
+        assertEquals(listOf(replacement, a), compileContext(listOf(replacement, a), selection).messages)
+        assertEquals(listOf(replacement, appended), compileContext(listOf(replacement, appended), selection, ignoreMissingOrderIds = true).messages)
+        assertThrows(IllegalArgumentException::class.java) { compileContext(listOf(replacement, appended), selection) }
+        val next = listOf(a, replacement, appended)
+        assertEquals(listOf(replacement, a, appended), compileContext(next, selection).messages)
+        order.reverse()
+        assertEquals(next, compileContext(next, selection).messages)
+        assertEquals(listOf(a, replacement), compileContext(listOf(a, b, replacement), selection).messages)
+    }
+
+    @Test fun `plain text shortcut respects changed contents and part exclusions`() {
+        val plain = UIMessage.user("hello")
+        fun inspect(message: UIMessage) = compileContext(listOf(message), ContextSelection())
+        val stored = json.encodeToString(plain)
+        assertTrue(inspect(plain).literalTextOnly)
+        assertEquals(stored, json.encodeToString(plain))
+        assertFalse(inspect(plain.copy(isContextCheckpoint = true)).literalTextOnly)
+        val original = plain.parts.single() as UIMessagePart.Text
+        original.metadata = JsonObject(emptyMap())
+        assertFalse(inspect(plain).literalTextOnly)
+        original.metadata = null
+        for (part in listOf(
+            UIMessagePart.Text("{{user}}"),
+            UIMessagePart.Text("tag", metadata = JsonObject(emptyMap())),
+            UIMessagePart.Notice("title", "body"),
+            tool(),
+        )) {
+            assertFalse(inspect(plain.copy(parts = listOf(part))).literalTextOnly)
+        }
+        val excluded = inspect(plain.copy(contextState = ContextMessageState(excludedParts = setOf(0))))
+        assertTrue(excluded.messages.isEmpty())
+        assertTrue(excluded.exclusions.any { it.partIndex == 0 })
+    }
+
     @Test fun `request order and noncontiguous selection are independent of saved history`() {
         val one = UIMessage.user("one")
         val two = UIMessage.assistant("two")

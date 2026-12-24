@@ -35,7 +35,6 @@ class MiniMaxMediaGenerationProvider(
         model: MediaGenerationModel,
         request: MediaGenerationRequest,
     ): Result<MediaGenerationTask> = runCatching {
-        require(!request.prompt.isNullOrBlank()) { "MiniMax H3 requires a non-empty prompt" }
         val httpRequest = authorizedRequest(
             setting,
             "${setting.baseUrl.trimEnd('/')}/video_generation",
@@ -66,6 +65,7 @@ class MiniMaxMediaGenerationProvider(
         model: MediaGenerationModel,
         request: MediaGenerationRequest,
     ): JsonObject = buildJsonObject {
+        require(!request.prompt.isNullOrBlank()) { "MiniMax H3 requires a non-empty prompt" }
         request.extraParameters.forEach { (key, value) -> put(key, value) }
         put("model", model.modelId)
         put("content", buildJsonArray {

@@ -14,6 +14,13 @@ import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
+@Serializable
+data class MediaGenerationSource(
+    val modelId: Uuid,
+    val promptId: Uuid,
+    val params: JsonObject,
+)
+
 // 公共消息抽象, 具体的Provider实现会转换为API接口需要的DTO
 @Serializable
 data class UIMessage(
@@ -44,7 +51,18 @@ data class UIMessage(
     @Transient
     val requestName: String? = null,
     val tavernSource: TavernMessageSource? = null,
+    // 本地媒体生成的来源，不参与模型协议。重新生成时沿用该轮模型和参数。
+    val mediaGeneration: MediaGenerationSource? = null,
 ) {
+    // Request selection, sources and exclusions use the same canonical ID. Most stream
+    // previews never need it. Keep it out of stored JSON and out of data-class copy/equality.
+    @Transient
+    @Volatile
+    private var cachedContextKey: String? = null
+
+    val contextKey: String
+        get() = cachedContextKey ?: id.toString().also { cachedContextKey = it }
+
     fun summaryAsText(maxLength: Int = Int.MAX_VALUE): String {
         val text = "[${role.name}]: " + parts.joinToString(separator = "\n") { part ->
             when (part) {

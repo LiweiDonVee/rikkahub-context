@@ -47,6 +47,17 @@ fun ChatMessageNotices(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val notices = remember(message.parts) { message.parts.filterIsInstance<UIMessagePart.Notice>() }
+    val contact = remember(message.parts) { message.coreContact() }
+    if (contact != null && (contact.kind == "agent" || contact.kind == "return")) {
+        CoreContactCard(
+            contact = contact,
+            message = message,
+            onRetry = onRetry,
+            onDelete = onDelete,
+            modifier = modifier,
+        )
+        return
+    }
 
     Surface(
         onClick = { expanded = !expanded },
@@ -70,7 +81,7 @@ fun ChatMessageNotices(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = notice.title,
+                        text = if (contact?.kind == "question") "跨会话提问 · 查看详情" else notice.title,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -95,7 +106,7 @@ fun ChatMessageNotices(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        if (onRetry != null) {
+                        if (onRetry != null && contact?.kind != "question") {
                             TextButton(onClick = onRetry) { Text(stringResource(R.string.chat_page_notice_retry)) }
                         }
                         TextButton(onClick = onDelete) { Text(stringResource(R.string.delete)) }

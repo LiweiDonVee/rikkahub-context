@@ -18,6 +18,22 @@ sealed interface ContextInsertionPosition {
     data class After(val nodeId: Uuid) : ContextInsertionPosition
 }
 
+/** The source may be a read-only sibling. Only the active path seen in the preview can advance. */
+internal data class LocalContextCopy(
+    val target: Conversation,
+    val source: Conversation,
+    val sourceBranchId: String?,
+) {
+    fun validate(current: Conversation, latestSource: Conversation?) {
+        require(target.id == current.id && target.messageNodes == current.messageNodes) {
+            "插入路径已变化，请取消预览并重新选择位置"
+        }
+        require(source.id == current.id && latestSource?.messageNodes == source.messageNodes) {
+            "来源消息已变化，请取消预览并重新选择"
+        }
+    }
+}
+
 /** Resolve against the current session so End and node anchors keep their meaning while picking a source. */
 fun Conversation.insertContextNodes(position: ContextInsertionPosition, nodes: List<MessageNode>): Conversation {
     val index = when (position) {
@@ -34,5 +50,5 @@ fun Conversation.insertContextNodes(position: ContextInsertionPosition, nodes: L
             anchor + if (position is ContextInsertionPosition.After) 1 else 0
         }
     }
-    return copy(messageNodes = messageNodes.take(index) + nodes + messageNodes.drop(index))
+    return copy(messageNodes = messageNodes.toMutableList().apply { addAll(index, nodes) })
 }

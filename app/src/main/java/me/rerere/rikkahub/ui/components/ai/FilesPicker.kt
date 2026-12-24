@@ -123,7 +123,21 @@ internal fun FilesPicker(
     onPickFile: () -> Unit,
     onSketch: () -> Unit,
     onStartVoiceMode: (() -> Unit)? = null,
+    mediaVideoInput: Boolean? = null,
 ) {
+    // 媒体模式的参考素材取决于当前生成模型，与文字聊天提供商无关。
+    if (mediaVideoInput != null) {
+        AttachmentGrid(
+            actions = buildList {
+                add(AttachmentAction(HugeIcons.Camera01, R.string.take_picture, onTakePic))
+                add(AttachmentAction(HugeIcons.Image02, R.string.photo, onPickImage))
+                add(AttachmentAction(HugeIcons.PaintBoard, R.string.sketch, onSketch))
+                if (mediaVideoInput) add(AttachmentAction(HugeIcons.Video01, R.string.video, onPickVideo))
+            },
+            modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp),
+        )
+        return
+    }
     val settings = LocalSettings.current
     val provider = chatModel?.findProvider(providers = settings.providers)
     val navController = LocalNavController.current
@@ -293,7 +307,8 @@ internal fun FilesPicker(
                         assistant.quickMessageIds.size +
                             assistant.modeInjectionIds.size +
                             assistant.lorebookIds.size +
-                            assistant.enabledSkills.size
+                            assistant.enabledSkills.size +
+                            (if (assistant.enableSkillAuthoring) 1 else 0)
                     SegmentedListItem(
                         onClick = { page = FilesPickerPage.EXTENSIONS },
                         shapes = ListItemDefaults.segmentedShapes(index = itemIndex++, count = itemCount),

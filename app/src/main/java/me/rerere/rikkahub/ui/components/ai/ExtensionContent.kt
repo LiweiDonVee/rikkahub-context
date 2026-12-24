@@ -62,6 +62,8 @@ fun ModeInjectionsContent(
     ) { injection, shapes ->
         ExtensionListItem(
             title = injection.name.ifBlank { stringResource(R.string.extension_content_unnamed) },
+            description = if (injection.sequence.isEmpty()) "" else
+                "消息序列 · " + injection.sequence.size + " 条 · " + injection.sequence.sumOf { it.parts.size } + " 项内容",
             checked = selectedIds.contains(injection.id),
             onCheckedChange = { checked -> onToggle(injection.id, checked) },
             shapes = shapes,
@@ -101,6 +103,8 @@ fun LorebooksContent(
 fun SkillsContent(
     skills: List<SkillMetadata>,
     enabledSkills: Set<String>,
+    enableAuthoring: Boolean,
+    onAuthoringChange: (Boolean) -> Unit,
     onToggle: (String, Boolean) -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -113,6 +117,16 @@ fun SkillsContent(
         contentPadding = contentPadding,
         onManage = onManage,
         key = { it.skillDir.absolutePath },
+        header = {
+            ExtensionListItem(
+                title = "让助手编写技能",
+                description = "可参考下方已启用的技能。草稿经你批准才注册，不会改写已有技能。",
+                checked = enableAuthoring,
+                onCheckedChange = onAuthoringChange,
+                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                colors = colors,
+            )
+        },
     ) { skill, shapes ->
         ExtensionListItem(
             title = skill.name,
@@ -162,6 +176,7 @@ private fun <T> ExtensionList(
     contentPadding: PaddingValues,
     onManage: (() -> Unit)?,
     key: ((T) -> Any)? = null,
+    header: (@Composable () -> Unit)? = null,
     itemContent: @Composable (item: T, shapes: ListItemShapes) -> Unit,
 ) {
     val itemKey: ((Int, T) -> Any)? = key?.let { keyOf -> { _, item -> keyOf(item) } }
@@ -170,6 +185,7 @@ private fun <T> ExtensionList(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
     ) {
+        if (header != null) item { header() }
         itemsIndexed(items = items, key = itemKey) { index, item ->
             itemContent(item, ListItemDefaults.segmentedShapes(index = index, count = items.size))
         }

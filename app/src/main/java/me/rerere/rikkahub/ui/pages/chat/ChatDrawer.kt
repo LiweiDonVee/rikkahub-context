@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.ui.components.context.CoreAssistantSheet
+import me.rerere.rikkahub.ui.components.context.CorePendingBadge
+import me.rerere.hugeicons.stroke.AiBrain01
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -261,7 +264,7 @@ fun ChatDrawerContent(
                 }
             }
 
-            DrawerActions(navController = navController)
+            DrawerActions(navController = navController, current = current)
 
             Row(
                 modifier = Modifier
@@ -738,8 +741,17 @@ fun ChatDrawerContent(
 }
 
 @Composable
-private fun DrawerActions(navController: Navigator) {
+private fun DrawerActions(navController: Navigator, current: Conversation) {
+    var openCore by remember { mutableStateOf(false) }
+    if (openCore) CoreAssistantSheet(subject = current) { openCore = false }
     Column {
+        DrawerEntry(
+            icon = HugeIcons.AiBrain01,
+            text = "核心助手",
+            badge = { CorePendingBadge() },
+            onClick = { openCore = true },
+        )
+
         // 历史记录入口，行尾是搜索入口
         DrawerEntry(
             icon = HugeIcons.TransactionHistory,
@@ -771,6 +783,7 @@ private fun DrawerEntry(
     icon: ImageVector,
     text: String,
     onClick: () -> Unit,
+    badge: (@Composable () -> Unit)? = null,
     trailingIcon: ImageVector? = null,
     trailingDescription: String? = null,
     onTrailingClick: () -> Unit = {},
@@ -802,6 +815,7 @@ private fun DrawerEntry(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                badge?.invoke()
             }
             if (trailingIcon != null) {
                 // 不用 IconButton，它的 48dp 最小尺寸会把这一行撑得比其他行高

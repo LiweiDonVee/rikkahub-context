@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
@@ -99,10 +100,12 @@ fun ChatList(
     settings: Settings,
     hazeState: HazeState,
     errors: List<ChatError> = emptyList(),
+    onRetryImageRoute: (Uuid) -> Unit = {},
     onDismissError: (Uuid) -> Unit = {},
     onClearAllErrors: () -> Unit = {},
     onRegenerate: (UIMessage) -> Unit = {},
     onEdit: (UIMessage) -> Unit = {},
+    onUseMedia: ((UIMessagePart) -> Unit)? = null,
     onForkMessage: (UIMessage) -> Unit = {},
     onForkConversation: ((UIMessage) -> Unit)? = null,
     onDelete: (UIMessage) -> Unit = {},
@@ -164,10 +167,12 @@ fun ChatList(
                 settings = settings,
                 hazeState = hazeState,
                 errors = errors,
+                onRetryImageRoute = onRetryImageRoute,
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = onRegenerate,
                 onEdit = onEdit,
+                onUseMedia = onUseMedia,
                 onForkMessage = onForkMessage,
                 onForkConversation = onForkConversation,
                 onDelete = onDelete,
@@ -239,10 +244,12 @@ private fun ChatListNormal(
     settings: Settings,
     hazeState: HazeState,
     errors: List<ChatError>,
+    onRetryImageRoute: (Uuid) -> Unit,
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
     onRegenerate: (UIMessage) -> Unit,
     onEdit: (UIMessage) -> Unit,
+    onUseMedia: ((UIMessagePart) -> Unit)?,
     onForkMessage: (UIMessage) -> Unit,
     onForkConversation: ((UIMessage) -> Unit)?,
     onDelete: (UIMessage) -> Unit,
@@ -424,6 +431,7 @@ private fun ChatListNormal(
                     ) {
                         ChatMessage(
                             node = node,
+                            onUseMedia = if (selectionState.selecting) null else onUseMedia,
                             model = node.currentMessage.modelId?.let(modelById::get)
                                 ?: node.currentMessage.snapshotModel(),
                             assistant = assistant,
@@ -482,7 +490,7 @@ private fun ChatListNormal(
             if (!loading && assistant?.allowConversationSystemPrompt == true && onConversationSystemPromptChange != null) {
                 item(key = "ConversationSystemPrompt") {
                     ConversationSystemPromptButton(
-                        customSystemPrompt = conversation.customSystemPrompt,
+                        conversation = conversation,
                         onSystemPromptChange = onConversationSystemPromptChange,
                     )
                 }
@@ -514,6 +522,7 @@ private fun ChatListNormal(
             // 错误消息卡片
             ErrorCardsDisplay(
                 errors = errors,
+                onRetryImageRoute = onRetryImageRoute,
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 modifier = Modifier

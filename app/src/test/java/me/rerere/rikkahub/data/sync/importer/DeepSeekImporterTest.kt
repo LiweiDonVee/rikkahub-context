@@ -109,6 +109,15 @@ class DeepSeekImporterTest {
             true
         })
         val history = first.single()
+
+        // A pre-existing import must still match even if UUID conversion changes.
+        fun legacyId(key: String) = java.util.UUID.nameUUIDFromBytes(key.toByteArray()).toString()
+        assertEquals(legacyId("deepseek:session:s"), history.conversation.id.toString())
+        assertEquals(legacyId("deepseek:session:s:node:7"), history.selectedTip)
+        assertEquals(
+            legacyId("deepseek:session:s:message:7"),
+            history.links.single { it.id == history.selectedTip }.messageId
+        )
         assertEquals(
             listOf("Question", "Current answer", "Current followup", "Current conclusion"),
             history.activeConversation().currentMessages.map { it.toText() },
@@ -254,6 +263,71 @@ class DeepSeekImporterTest {
             onConversation = { error("Must not save") },
         )
         assertEquals(DeepSeekImportResult(0, 0, 1, 0), result)
+    }
+
+    @Test
+    fun syntheticBranchedImport() = runBlocking {
+        val benchmark = System.getenv("RIKKA_IMPORT_BENCHMARK") == "1"
+        val trunk = if (benchmark) 3072 else 32
+        val count = if (benchmark) 4096 else 40
+        val body = "树🌲".repeat(150)
+        val messages = (count downTo 1).joinToString(",") { id ->
+            val parent = minOf(trunk, id - 1).takeIf { it > 0 }
+            if (id == count || id == count - 1) {
+                """{"id":$id,"parent_id":$parent,"role":"USER","fragments":[{"type":"FILE","files":[{"file_name":"shared.pdf","export_path":"shared.pdf"}]}]}"""
+            } else {
+                message(id, parent, if (id % 2 == 0) "ASSISTANT" else "USER", "$id $body")
+            }
+        }
+        val binary = ByteArray(if (benchmark) 4 * 1024 * 1024 else 8193) { it.toByte() }
+        val backup = archive(session(messages, count), attachments = mapOf("shared.pdf" to binary))
+        val assistant = Uuid.random()
+        val meter = java.lang.management.ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
+        suspend fun import(known: Set<Uuid>): DeepSeekHistory {
+            var saves = 0
+            lateinit var history: DeepSeekHistory
+            val before = meter?.currentThreadAllocatedBytes
+            val start = System.nanoTime()
+            val result = DeepSeekImporter.importStreaming(
+                backup,
+                assistant,
+                knownNodes = { known },
+                saveAttachment = {
+                    saves++
+                    assertArrayEquals(binary, it.bytes)
+                    "file:///shared.pdf"
+                },
+                onConversation = {
+                    history = it
+                    true
+                },
+            )
+            val elapsed = System.nanoTime() - start
+            val allocated = before?.let { requireNotNull(meter).currentThreadAllocatedBytes - it }
+            println("DeepSeek synthetic known=${known.size} elapsedNs=$elapsed allocatedBytes=$allocated")
+            assertEquals(if (known.isEmpty()) 1 else 0, saves)
+            assertEquals(count - known.size, result.addedMessages)
+            assertEquals(count, history.links.size)
+            return history
+        }
+
+        if (benchmark) {
+            repeat(3) {
+                val warm = import(emptySet())
+                import(warm.conversation.messageNodes.dropLast(1).mapTo(mutableSetOf()) { it.id })
+            }
+        }
+        val first = import(emptySet())
+        val tree = ConversationTree(first.links, emptyList())
+        assertEquals(trunk + 1, tree.path(first.selectedTip).size)
+        val fork = tree.path(first.selectedTip).last().parentId
+        assertEquals(count - trunk, first.links.count { it.parentId == fork })
+        val nodes = first.conversation.messageNodes
+        val incremental = import(nodes.dropLast(1).mapTo(mutableSetOf()) { it.id })
+        assertEquals(nodes.last(), incremental.conversation.messageNodes.single())
+        assertEquals("1 $body", nodes.last().currentMessage.toText())
+        assertEquals(first.links.map { it.copy(label = "") }, incremental.links.map { it.copy(label = "") })
+        assertEquals(first.selectedTip, incremental.selectedTip)
     }
 
     private fun DeepSeekHistory.activeConversation(): Conversation {

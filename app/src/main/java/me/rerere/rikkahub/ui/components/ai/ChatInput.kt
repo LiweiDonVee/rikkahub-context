@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import me.rerere.rikkahub.data.ai.coreassistant.CORE_ASSISTANT_ID
+import me.rerere.hugeicons.stroke.AiEditing
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -148,6 +150,8 @@ fun ChatInput(
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStopVoiceMode: () -> Unit = {},
     onPreviewClick: (() -> Unit)? = null,
+    mediaControls: @Composable () -> Unit = {},
+    onReturnToChat: (() -> Unit)? = null,
 ) {
     val toaster = LocalToaster.current
     val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -168,16 +172,19 @@ fun ChatInput(
         type = ModelType.CHAT,
     )
 
+    val mediaMode = onReturnToChat != null
+    val stopOnly = loading && mediaMode
+
     fun sendMessage() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
-        if (loading && state.isEmpty()) onCancelClick() else onSendClick()
+        if (stopOnly || (loading && state.isEmpty())) onCancelClick() else onSendClick()
     }
 
     fun sendMessageWithoutAnswer() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
-        if (loading && state.isEmpty()) onCancelClick() else onLongSendClick()
+        if (stopOnly || (loading && state.isEmpty())) onCancelClick() else onLongSendClick()
     }
 
     val asr = LocalASRState.current
@@ -269,6 +276,25 @@ fun ChatInput(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                         )
                     }
+                    if (mediaMode) mediaControls()
+                    else if (assistant.id == CORE_ASSISTANT_ID && settings.coreAssistant.enabled) {
+                        state.coreTarget?.let { target ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = MaterialTheme.shapes.large,
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
+                                    Icon(HugeIcons.AiEditing, null, Modifier.size(18.dp))
+                                    Text(target.label, Modifier.weight(1f).padding(horizontal = 8.dp),
+                                        style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    IconButton(onClick = { state.coreTarget = null }) {
+                                        Icon(HugeIcons.Cancel01, "移除管理目标", Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (state.messageContent.isNotEmpty()) {
                         MediaFileInputRow(state = state)
                     }
@@ -277,7 +303,7 @@ fun ChatInput(
                         state = state,
                         assistant = assistant,
                         completionProviders = completionProviders,
-                        onSendMessage = { sendMessage() },
+                        onSendMessage = { if (!stopOnly) sendMessage() },
                     )
 
                     Row(
@@ -296,17 +322,22 @@ fun ChatInput(
                                 modifier = Modifier
                                     .weight(1f, fill = false)
                                     .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                // Model Picker
-                                ModelSelectorButton(
-                                    state = modelListState,
-                                    onlyIcon = true,
-                                    modifier = Modifier,
-                                )
+                                if (onReturnToChat != null) {
+                                    TextButton(
+                                        onClick = onReturnToChat,
+                                        modifier = Modifier.testTag("chat_media_back"),
+                                    ) {
+                                        Text(stringResource(R.string.chat_media_back))
+                                    }
+                                } else {
+                                    ModelSelectorButton(state = modelListState, onlyIcon = true)
+                                    mediaControls()
+                                }
 
-                                // Reasoning
-                                if (chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+                                if (!mediaMode && chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
                                     ReasoningButton(
                                         reasoningLevel = assistant.reasoningLevel,
                                         onUpdateReasoningLevel = {
@@ -375,7 +406,7 @@ fun ChatInput(
                         ) {
                             SendButton(
                                 loading = loading,
-                                empty = state.isEmpty(),
+                                empty = stopOnly || state.isEmpty(),
                                 onClick = { sendMessage() },
                                 onLongClick = { sendMessageWithoutAnswer() },
                             )

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.common.http.readImageFiles
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.mediagen.model.MediaGenerationRequest
@@ -137,5 +138,15 @@ class UnifiedImageGenerationTest {
         val truncated = failure(200, """{"data":[{"b64_json":"AQID""")
         assertEquals("HTTP 200 / read/decode", truncated.code)
         assertTrue("AQID" !in truncated.message && "502" !in truncated.message)
+    }
+    @Test
+    fun imageChatRoutesKeepPrefixesQueriesAndExplicitChatPaths() {
+        val provider = ProviderSetting.OpenAI(
+            baseUrl = "https://relay.invalid/svc/v1//images/generations?version=2",
+            chatCompletionsPath = "/custom/chat?lang=en",
+        )
+        val selected = provider.forImageChat()
+        assertEquals("https://relay.invalid/svc/v1/custom/chat?lang=en&version=2", selected.baseUrl + selected.chatCompletionsPath)
+        assertEquals("https://relay.invalid/svc/v1//images/generations?version=2", provider.baseUrl)
     }
 }

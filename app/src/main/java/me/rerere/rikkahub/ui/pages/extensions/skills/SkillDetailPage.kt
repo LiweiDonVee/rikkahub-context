@@ -2,10 +2,6 @@ package me.rerere.rikkahub.ui.pages.extensions.skills
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,11 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -33,9 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,11 +41,9 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
-import me.rerere.rikkahub.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
@@ -59,10 +52,13 @@ import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderOpen
+import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
 import me.rerere.rikkahub.ui.components.ui.ItemAction
 import me.rerere.rikkahub.ui.components.ui.ItemActionMenu
+import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.fileSizeToString
@@ -72,7 +68,7 @@ import org.koin.androidx.compose.koinViewModel
 
 @Composable
 fun SkillDetailPage(skillName: String) {
-    val vm = koinViewModel<SkillDetailVM>()
+    val vm = koinViewModel<SkillDetailVM>(key = skillName)
     LaunchedEffect(skillName) { vm.init(skillName) }
 
     val tree by vm.tree.collectAsStateWithLifecycle()
@@ -80,21 +76,13 @@ fun SkillDetailPage(skillName: String) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val toaster = LocalToaster.current
 
-    var editingFile by remember { mutableStateOf<SkillFile?>(null) }
-    var showAddDialog by rememberSaveable { mutableStateOf(false) }
+    val navigator = LocalNavController.current
+    var copyName by rememberSaveable(skillName) { mutableStateOf<String?>(null) }
+    var copyError by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<SkillFile?>(null) }
     val deleteFailedMsg = stringResource(R.string.skill_detail_page_delete_failed)
 
     val scrollState = rememberScrollState()
-    var previousScrollOffset by remember { mutableIntStateOf(0) }
-    val fabVisible by remember {
-        derivedStateOf {
-            val delta = scrollState.value - previousScrollOffset
-            previousScrollOffset = scrollState.value
-            delta <= 0
-        }
-    }
-
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
@@ -105,13 +93,9 @@ fun SkillDetailPage(skillName: String) {
             )
         },
         floatingActionButton = {
-            AnimatedVisibility(
-                visible = fabVisible && !readOnly,
-                enter = fadeIn() + scaleIn(),
-                exit = fadeOut() + scaleOut(),
-            ) {
-                FloatingActionButton(onClick = { showAddDialog = true }) {
-                    Icon(HugeIcons.Add01, contentDescription = null)
+            if (tree.isNotEmpty() && !readOnly) {
+                FloatingActionButton(onClick = { if (!vm.busy) vm.draft = SkillDraft(initialPath = "") }) {
+                    Icon(HugeIcons.Add01, contentDescription = stringResource(R.string.skill_detail_page_new_file))
                 }
             }
         },
@@ -122,10 +106,21 @@ fun SkillDetailPage(skillName: String) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(innerPadding + PaddingValues(16.dp)),
+                .padding(innerPadding + PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp)),
         ) {
             // 整棵文件树放在一个圆角容器里，行的点击水波纹跟着容器的圆角裁剪
             if (tree.isNotEmpty()) {
+                if (readOnly) {
+                    Text(
+                        stringResource(R.string.skill_detail_page_builtin_readonly),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    FilledTonalButton(
+                        onClick = { copyName = "$skillName-copy"; copyError = null },
+                        enabled = !vm.busy,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    ) { Text("复制为个人技能") }
+                }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -136,7 +131,8 @@ fun SkillDetailPage(skillName: String) {
                             nodes = tree,
                             depth = 0,
                             readOnly = readOnly,
-                            onEdit = { editingFile = it },
+                            onEdit = { vm.openFile(it) { message -> toaster.show(message) } },
+                            onAdd = { if (!vm.busy) vm.draft = SkillDraft(initialPath = "$it/") },
                             onDelete = { deleteTarget = it },
                         )
                     }
@@ -145,29 +141,45 @@ fun SkillDetailPage(skillName: String) {
         }
     }
 
-    editingFile?.let { skillFile ->
-        EditFileDialog(
-            skillFile = skillFile,
-            readOnly = readOnly,
-            initialContent = remember(skillFile.relativePath) { vm.readFile(skillFile) },
-            onDismiss = { editingFile = null },
-            onConfirm = { content ->
-                vm.saveFile(skillFile.relativePath, content) { error ->
-                    if (error == null) editingFile = null
-                    else toaster.show(error)
-                }
-            },
+    vm.draft?.let { draft ->
+        SkillEditorDialog(
+            draft = draft,
+            files = vm.files,
+            onDismiss = { vm.draft = null },
+            onSave = vm::saveFile,
         )
     }
 
-    if (showAddDialog) {
-        AddFileDialog(
-            onDismiss = { showAddDialog = false },
-            onConfirm = { fileName, content ->
-                vm.saveFile(fileName, content) { error ->
-                    if (error == null) showAddDialog = false
-                    else toaster.show(error)
-                }
+    copyName?.let { name ->
+        AlertDialog(
+            onDismissRequest = { if (!vm.busy) copyName = null },
+            title = { Text("复制为个人技能") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { copyName = it; copyError = null },
+                    singleLine = true,
+                    enabled = !vm.busy,
+                    label = { Text("技能名称") },
+                    isError = copyError != null,
+                    supportingText = { Text(copyError ?: "包括全部文件。内置技能将保持不变。") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = name.isNotBlank() && !vm.busy,
+                    onClick = {
+                        vm.copyBuiltin(name) { result ->
+                            result.onSuccess {
+                                copyName = null
+                                navigator.navigate(Screen.SkillDetail(it))
+                            }.onFailure { copyError = it.message ?: "复制失败" }
+                        }
+                    },
+                ) { Text("复制并编辑") }
+            },
+            dismissButton = {
+                TextButton(onClick = { copyName = null }, enabled = !vm.busy) { Text(stringResource(R.string.cancel)) }
             },
         )
     }
@@ -197,6 +209,7 @@ private fun FileTree(
     depth: Int,
     readOnly: Boolean,
     onEdit: (SkillFile) -> Unit,
+    onAdd: (String) -> Unit,
     onDelete: (SkillFile) -> Unit,
 ) {
     nodes.fastForEach { node ->
@@ -214,6 +227,7 @@ private fun FileTree(
                 depth = depth,
                 readOnly = readOnly,
                 onEdit = onEdit,
+                onAdd = onAdd,
                 onDelete = onDelete,
             )
         }
@@ -238,7 +252,7 @@ private fun FileItem(
             .fillMaxWidth()
             .clickable(onClick = onEdit)
             .heightIn(min = 64.dp)
-            .padding(start = 16.dp + TreeIndent * depth, end = if (deletable) 4.dp else 16.dp),
+            .padding(start = 16.dp + TreeIndent * depth.coerceAtMost(4), end = if (deletable) 4.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CardGroupIcon(HugeIcons.File02)
@@ -282,6 +296,7 @@ private fun DirItem(
     depth: Int,
     readOnly: Boolean,
     onEdit: (SkillFile) -> Unit,
+    onAdd: (String) -> Unit,
     onDelete: (SkillFile) -> Unit,
 ) {
     var expanded by rememberSaveable(node.relativePath) { mutableStateOf(false) }
@@ -296,7 +311,7 @@ private fun DirItem(
                 .fillMaxWidth()
                 .clickable { expanded = !expanded }
                 .heightIn(min = 64.dp)
-                .padding(start = 16.dp + TreeIndent * depth, end = 16.dp),
+                .padding(start = 16.dp + TreeIndent * depth.coerceAtMost(4), end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CardGroupIcon(
@@ -314,6 +329,11 @@ private fun DirItem(
                     .weight(1f)
                     .padding(horizontal = 16.dp),
             )
+            if (!readOnly) {
+                IconButton(onClick = { onAdd(node.relativePath) }) {
+                    Icon(HugeIcons.Add01, contentDescription = "在 ${node.relativePath} 中新建文件")
+                }
+            }
             Icon(
                 imageVector = HugeIcons.ArrowDown01,
                 contentDescription = null,
@@ -330,105 +350,10 @@ private fun DirItem(
                     depth = depth + 1,
                     readOnly = readOnly,
                     onEdit = onEdit,
+                    onAdd = onAdd,
                     onDelete = onDelete,
                 )
             }
         }
     }
-}
-
-@Composable
-private fun EditFileDialog(
-    skillFile: SkillFile,
-    readOnly: Boolean,
-    initialContent: String,
-    onDismiss: () -> Unit,
-    onConfirm: (content: String) -> Unit,
-) {
-    var content by remember(skillFile.relativePath) { mutableStateOf(initialContent) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(skillFile.relativePath, fontFamily = FontFamily.Monospace) },
-        text = {
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it },
-                readOnly = readOnly,
-                label = { Text(stringResource(R.string.skill_detail_page_content)) },
-                minLines = 10,
-                maxLines = 20,
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            if (readOnly) {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.skill_detail_page_close)) }
-            } else {
-                TextButton(onClick = { onConfirm(content) }) { Text(stringResource(R.string.skill_detail_page_save)) }
-            }
-        },
-        dismissButton = {
-            if (!readOnly) {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-            }
-        },
-    )
-}
-
-@Composable
-private fun AddFileDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (fileName: String, content: String) -> Unit,
-) {
-    var fileName by rememberSaveable { mutableStateOf("") }
-    var content by rememberSaveable { mutableStateOf("") }
-    val fileNameError = fileName.isNotBlank() && (fileName.contains('\\'))
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.skill_detail_page_new_file)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = fileName,
-                    onValueChange = { fileName = it },
-                    label = { Text(stringResource(R.string.skill_detail_page_file_name)) },
-                    placeholder = { Text("examples/basic.md", fontFamily = FontFamily.Monospace) },
-                    supportingText = {
-                        if (fileNameError) Text(
-                            stringResource(R.string.skill_detail_page_file_name_invalid),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    },
-                    isError = fileNameError,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    label = { Text(stringResource(R.string.skill_detail_page_content)) },
-                    minLines = 6,
-                    maxLines = 14,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(fileName.trim(), content) },
-                enabled = fileName.isNotBlank() && !fileNameError,
-            ) {
-                Text(stringResource(R.string.skill_detail_page_create))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        },
-    )
 }

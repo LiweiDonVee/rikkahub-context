@@ -56,6 +56,26 @@ class TavernWorldInfoTest {
     }
 
     @Test
+    fun wholeWordsMatchLiteralKeysAtAsciiBoundariesIncludingOverlaps() = runBlocking {
+        val result = TavernWorldInfo.activate(
+            profile(
+                """
+                "underscore":{"key":["cat"],"content":"blocked"},
+                "digit":{"key":["dog"],"content":"blocked"},
+                "bothBlocked":{"key":["-a-"],"content":"blocked"},
+                "overlap":{"key":["b-b"],"content":"overlap"},
+                "literal":{"key":["a.b"],"content":"blocked"},
+                "brackets":{"key":["[x]"],"content":"literal brackets"},
+                "phrase":{"key":["two words"],"content":"substring"},
+                "unicode":{"key":["seed"],"content":"unicode boundaries"}
+                """,
+            ),
+            listOf("_cat cat_ dog2 1dog x-a-a- xb-b-b aXb [x] xtwo wordsy 水SEED🌱"),
+        )
+        assertEquals(setOf("overlap", "brackets", "phrase", "unicode"), result.events.map { it.entryId }.toSet())
+    }
+
+    @Test
     fun convertsCardAndStandalonePositionsAndKeepsPlacementOrder() = runBlocking {
         val card = doc(
             """

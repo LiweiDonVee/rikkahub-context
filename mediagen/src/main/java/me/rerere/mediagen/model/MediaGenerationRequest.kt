@@ -30,6 +30,7 @@ data class MediaGenerationRequest(
     val extraParameters: JsonObject = JsonObject(emptyMap()),
     /** Caller-owned scratch directory for inline images. Never sent to the provider. */
     @Transient val imageDirectory: File? = null,
+    val editImageField: String? = null,
 ) {
     init {
         require(!prompt.isNullOrBlank() || inputs.isNotEmpty()) {

@@ -13,6 +13,9 @@ import androidx.compose.ui.unit.dp
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
@@ -21,6 +24,8 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.*
 import me.rerere.rikkahub.data.model.*
+import me.rerere.rikkahub.data.ai.withImportedImages
+import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.service.ChatService
@@ -41,17 +46,60 @@ private val ContextConversationSort.label: String get() = when (this) {
     ContextConversationSort.TITLE_DESC -> "标题 Z → A"
 }
 
-private fun contextMessageText(message: UIMessage): String = message.parts.joinToString(" · ") { part ->
-    when (part) {
-        is UIMessagePart.Text -> part.text
-        is UIMessagePart.Reasoning -> "思考：${part.reasoning}"
-        is UIMessagePart.Tool -> "工具 ${part.toolName} · 参数 ${part.input} · 结果 ${part.output.joinToString { output -> if (output is UIMessagePart.Text) output.text else contextPartLabel(output) }}"
-        is UIMessagePart.Document -> part.fileName
-        else -> contextPartLabel(part)
+private fun contextMessageText(message: UIMessage, limit: Int = Int.MAX_VALUE): String {
+    val text = message.parts.singleOrNull() as? UIMessagePart.Text
+    if (text != null) return text.text.take(limit)
+    return buildString {
+        fun add(value: String) { append(value, 0, minOf(value.length, limit - length)) }
+        for ((index, part) in message.parts.withIndex()) {
+            if (length == limit) break
+            if (index > 0) add(" · ")
+            when (part) {
+                is UIMessagePart.Text -> add(part.text)
+                is UIMessagePart.Reasoning -> {
+                    add("思考：")
+                    add(part.reasoning)
+                }
+                is UIMessagePart.Tool -> {
+                    add("工具 ${part.toolName} · 参数 ")
+                    add(part.input)
+                    add(" · 结果 ")
+                    for ((outputIndex, output) in part.output.withIndex()) {
+                        if (length == limit) break
+                        if (outputIndex > 0) add(", ")
+                        add(if (output is UIMessagePart.Text) output.text else contextPartLabel(output))
+                    }
+                }
+                is UIMessagePart.Document -> add(part.fileName)
+                else -> add(contextPartLabel(part))
+            }
+        }
     }
 }
 
-private fun contextMessageSummary(message: UIMessage) = contextMessageText(message).replace('\n', ' ').take(180).ifBlank { "空消息" }
+private fun contextMessageSummary(message: UIMessage) =
+    contextMessageText(message, limit = 180).replace('\n', ' ').ifBlank { "空消息" }
+
+// A recomposition or checkbox tap never formats the entire history. A new query immediately
+// invalidates the previous result, including the set used by "select search results".
+@Composable
+private fun rememberMatchingRows(nodes: List<MessageNode>, query: String): IntArray? {
+    if (query.isEmpty()) return remember(nodes.size) { IntArray(nodes.size) { it } }
+    var matches by remember(nodes, query) { mutableStateOf<IntArray?>(null) }
+    LaunchedEffect(nodes, query) {
+        delay(140)
+        matches = withContext(Dispatchers.Default) {
+            val indices = IntArray(nodes.size)
+            var size = 0
+            nodes.forEachIndexed { index, node ->
+                ensureActive()
+                if (contextMessageText(node.currentMessage).contains(query, ignoreCase = true)) indices[size++] = index
+            }
+            indices.copyOf(size)
+        }
+    }
+    return matches
+}
 
 private fun positionLabel(conversation: Conversation, position: ContextInsertionPosition): String = when (position) {
     ContextInsertionPosition.Start -> "会话开头"
@@ -76,7 +124,7 @@ private fun ContextPickerHeader(title: String, onDismiss: () -> Unit, action: @C
 
 /** A shared lightweight, paged browser for both the source and the destination. */
 @Composable
-fun ContextConversationPicker(title: String, excludedId: Uuid, onDismiss: () -> Unit, onSelect: (Conversation) -> Unit) {
+fun ContextConversationPicker(title: String, excludedId: Uuid?, onDismiss: () -> Unit, onSelect: (Conversation) -> Unit) {
     val repository: ConversationRepository = koinInject()
     val settings = LocalSettings.current
     var assistantId by remember { mutableStateOf<Uuid?>(null) }
@@ -117,16 +165,30 @@ fun ContextConversationPicker(title: String, excludedId: Uuid, onDismiss: () -> 
             if (conversations.loadState.append is LoadState.Error) item { TextButton(onClick = { conversations.retry() }) { Text("加载更多，重试") } }
         }
     }
-    if (showAssistants) {
-        var assistantQuery by remember { mutableStateOf("") }
-        ContextSheet({ showAssistants = false }) {
-            ContextPickerHeader("筛选助手", { showAssistants = false })
-            TextField(assistantQuery, { assistantQuery = it }, Modifier.fillMaxWidth().padding(16.dp), singleLine = true, shape = MaterialTheme.shapes.extraLarge, placeholder = { Text("搜索助手名称") }, leadingIcon = { Icon(HugeIcons.Search01, null) })
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().imePadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                item { CardGroup { item(onClick = { assistantId = null; showAssistants = false }, headlineContent = { Text("全部助手") }) } }
-                items(settings.assistants.filter { it.name.contains(assistantQuery, ignoreCase = true) }.sortedBy { it.name.lowercase() }, key = { it.id }) { assistant ->
-                    CardGroup { item(onClick = { assistantId = assistant.id; showAssistants = false }, headlineContent = { Text(assistant.name) }, trailingContent = { if (assistant.id == assistantId) Icon(HugeIcons.Tick01, null) }) }
-                }
+    if (showAssistants) ContextAssistantPicker("筛选助手", assistantId, { showAssistants = false },
+        onSelect = { assistantId = it; showAssistants = false },
+    ) {
+        CardGroup { item(onClick = { assistantId = null; showAssistants = false }, headlineContent = { Text("全部助手") }) }
+    }
+}
+
+@Composable
+internal fun ContextAssistantPicker(
+    title: String,
+    assistantId: Uuid?,
+    onDismiss: () -> Unit,
+    onSelect: (Uuid) -> Unit,
+    firstRow: @Composable () -> Unit,
+) {
+    val settings = LocalSettings.current
+    var assistantQuery by remember { mutableStateOf("") }
+    ContextSheet(onDismiss) {
+        ContextPickerHeader(title, onDismiss)
+        TextField(assistantQuery, { assistantQuery = it }, Modifier.fillMaxWidth().padding(16.dp), singleLine = true, shape = MaterialTheme.shapes.extraLarge, placeholder = { Text("搜索助手名称") }, leadingIcon = { Icon(HugeIcons.Search01, null) })
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().imePadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            item { firstRow() }
+            items(settings.assistants.filter { it.name.contains(assistantQuery, ignoreCase = true) }.sortedBy { it.name.lowercase() }, key = { it.id }) { assistant ->
+                CardGroup { item(onClick = { onSelect(assistant.id) }, headlineContent = { Text(assistant.name) }, trailingContent = { if (assistant.id == assistantId) Icon(HugeIcons.Tick01, null) }) }
             }
         }
     }
@@ -135,7 +197,8 @@ fun ContextConversationPicker(title: String, excludedId: Uuid, onDismiss: () -> 
 @Composable
 fun ContextPositionPicker(conversation: Conversation, onDismiss: () -> Unit, onSelect: (ContextInsertionPosition) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val rows = remember(conversation.messageNodes) { conversation.messageNodes.mapIndexed { index, node -> Triple(index, node, contextMessageText(node.currentMessage)) } }
+    val nodes = conversation.messageNodes
+    val rows = rememberMatchingRows(nodes, query)
     ContextSheet(onDismiss) {
         ContextPickerHeader("选择插入位置", onDismiss)
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -144,8 +207,12 @@ fun ContextPositionPicker(conversation: Conversation, onDismiss: () -> Unit, onS
         }
         TextField(query, { query = it }, Modifier.fillMaxWidth().padding(16.dp), singleLine = true, shape = MaterialTheme.shapes.extraLarge, placeholder = { Text("搜索位置附近的消息") }, leadingIcon = { Icon(HugeIcons.Search01, null) })
         LazyColumn(Modifier.weight(1f).fillMaxWidth().imePadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (rows.isEmpty()) item { Text("空会话，内容将从第一条开始") }
-            items(rows.filter { it.third.contains(query, ignoreCase = true) }, key = { it.second.id }) { (index, node, _) ->
+            if (nodes.isEmpty()) item { Text("空会话，内容将从第一条开始") }
+            else if (rows == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            else if (rows.isEmpty()) item { Text("没有匹配的消息") }
+            if (rows != null) items(rows.size, key = { nodes[rows[it]].id }) { row ->
+                val index = rows[row]
+                val node = nodes[index]
                 CardGroup { item(headlineContent = { Text("第 ${index + 1} 条 · ${contextRoleLabel(node.currentMessage.role)}") }, supportingContent = { Text(contextMessageSummary(node.currentMessage), maxLines = 3, overflow = TextOverflow.Ellipsis) })
                     item { FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { onSelect(ContextInsertionPosition.Before(node.id)) }) { Text("插在第 ${index + 1} 条之前") }
@@ -158,21 +225,26 @@ fun ContextPositionPicker(conversation: Conversation, onDismiss: () -> Unit, onS
 }
 
 @Composable
-private fun ContextMessagePicker(conversation: Conversation, selected: Set<Uuid>, onDismiss: () -> Unit, onSelect: (Set<Uuid>) -> Unit) {
+internal fun ContextMessagePicker(conversation: Conversation, selected: Set<Uuid>, onDismiss: () -> Unit, onSelect: (Set<Uuid>) -> Unit) {
     var selection by remember(conversation.id) { mutableStateOf(selected) }
     var query by remember { mutableStateOf("") }
-    val rows = remember(conversation.currentMessages) { conversation.currentMessages.map { it to contextMessageText(it) } }
-    val visible = rows.filter { it.second.contains(query, ignoreCase = true) }
+    val nodes = conversation.messageNodes
+    val visible = rememberMatchingRows(nodes, query)
     ContextSheet(onDismiss) {
         ContextPickerHeader("选择来源消息", onDismiss) { FilledTonalButton(onClick = { onSelect(selection) }) { Text("使用 ${selection.size} 条") } }
         TextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true, shape = MaterialTheme.shapes.extraLarge, placeholder = { Text("搜索消息内容") }, leadingIcon = { Icon(HugeIcons.Search01, null) })
         Row(Modifier.padding(horizontal = 16.dp)) {
-            TextButton(onClick = { selection = selection + visible.map { it.first.id } }) { Text(if (query.isBlank()) "全选" else "选中搜索结果") }
+            TextButton(
+                enabled = visible != null && visible.isNotEmpty(),
+                onClick = { if (visible != null) selection = selection + visible.map { nodes[it].currentMessage.id } },
+            ) { Text(if (query.isEmpty()) "全选" else "选中搜索结果") }
             TextButton(onClick = { selection = emptySet() }) { Text("清空选择") }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().imePadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (visible.isEmpty()) item { Text("没有匹配的消息") }
-            items(visible, key = { it.first.id }) { (message, _) ->
+            if (visible == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            else if (visible.isEmpty()) item { Text("没有匹配的消息") }
+            if (visible != null) items(visible.size, key = { nodes[visible[it]].currentMessage.id }) { row ->
+                val message = nodes[visible[row]].currentMessage
                 fun select() { selection = if (message.id in selection) selection - message.id else selection + message.id }
                 CardGroup { item(onClick = { select() }, leadingContent = { Checkbox(message.id in selection, { select() }) },
                     headlineContent = { Text(contextRoleLabel(message.role)) }, supportingContent = { Text(contextMessageSummary(message), maxLines = 3, overflow = TextOverflow.Ellipsis) }) }
@@ -186,7 +258,12 @@ private data class TransferPath(val conversation: Conversation, val branchId: St
     fun label() = number?.let { stringResource(R.string.chat_branch_tree_path, it) } ?: "当前路径"
 }
 
-private data class TransferPreview(val target: TransferPath, val position: ContextInsertionPosition, val content: ContextCopyContent)
+private data class TransferPreview(
+    val target: TransferPath,
+    val position: ContextInsertionPosition,
+    val content: ContextCopyContent,
+    val localCopy: LocalContextCopy? = null,
+)
 
 /** The same controls support copying out of a source and importing into a fixed target position. */
 @Composable
@@ -198,6 +275,7 @@ fun ContextTransferPanel(fixedSource: Conversation? = null, fixedTarget: Convers
     val scope = rememberCoroutineScope()
     var chosenSource by remember(fixedSource?.id) { mutableStateOf<TransferPath?>(null) }
     var chosenTarget by remember(fixedTarget?.id) { mutableStateOf<TransferPath?>(null) }
+    val local = fixedSource != null && fixedSource.id == fixedTarget?.id
     val source = chosenSource?.conversation ?: fixedSource
     val target = chosenTarget?.conversation ?: fixedTarget
     var selected by remember(fixedSource?.id, initialMessageId) { mutableStateOf(setOfNotNull(initialMessageId)) }
@@ -253,7 +331,7 @@ fun ContextTransferPanel(fixedSource: Conversation? = null, fixedTarget: Convers
 
     suspend fun save(draft: TransferPreview) {
         val id = draft.target.conversation.id
-        val nodes = service.saveContextCopy(id, draft.target.branchId, draft.position, draft.content)
+        val nodes = service.saveContextCopy(id, draft.target.branchId, draft.position, draft.content, draft.localCopy)
         preview = null
         onDone(id, nodes)
     }
@@ -285,16 +363,28 @@ fun ContextTransferPanel(fixedSource: Conversation? = null, fixedTarget: Convers
         }
         if (working && preview == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (preview == null) error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(enabled = enabled && !working && source != null && target != null && selected.isNotEmpty(), onClick = {
+        val ready = enabled && !working && source != null && target != null && selected.isNotEmpty()
+        val directImport = fixedTarget != null && !local
+        fun prepare(showPreview: Boolean) {
             perform {
                 val from = checkNotNull(source)
                 val to = checkNotNull(target)
-                require(from.id != to.id)
-                val path = chosenTarget ?: readPath(to.id, null)
-                val draft = TransferPreview(path, position, from.prepareContextCopy(selected, mode))
-                if (fixedTarget == null) preview = draft else save(draft)
+                require(local || from.id != to.id)
+                val path = if (local) TransferPath(to, repository.activeBranchId(to.id), null)
+                else chosenTarget ?: readPath(to.id, null)
+                val draft = TransferPreview(
+                    path, position, from.prepareContextCopy(selected, mode),
+                    if (local) LocalContextCopy(to, from, chosenSource?.branchId) else null,
+                )
+                if (showPreview) preview = draft else save(draft)
             }
-        }) { Text(if (fixedTarget != null) "导入到此位置" else "预览复制") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (directImport) TextButton(enabled = ready, onClick = { prepare(true) }) { Text("预览复制") }
+            Button(enabled = ready, onClick = { prepare(!directImport) }) {
+                Text(if (directImport) "导入到此位置" else "预览复制")
+            }
+        }
     }
 
     when (picker) {
@@ -317,7 +407,7 @@ fun ContextTransferPanel(fixedSource: Conversation? = null, fixedTarget: Convers
     }
 
     preview?.let { draft ->
-        ContextCopyPreviewSheet(draft, working, error, onDismiss = { if (!working) { preview = null; error = null } }) {
+        ContextCopyPreviewSheet(draft, working, error, fixedTarget != null, onDismiss = { if (!working) { preview = null; error = null } }) {
             perform { save(draft) }
         }
     }
@@ -328,13 +418,17 @@ private fun ContextCopyPreviewSheet(
     preview: TransferPreview,
     working: Boolean,
     error: String?,
+    fixedDestination: Boolean,
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
     val target = preview.target
     val contents = preview.content
+    val settings = LocalSettings.current
+    var inspect by remember(preview) { mutableStateOf<RequestDraft?>(null) }
+    inspect?.let { request -> DraftRequestSheet(request, onDismiss = { inspect = null }) }
     ContextSheet(onDismiss) {
-        ContextPickerHeader("预览跨会话复制", onDismiss)
+        ContextPickerHeader(if (preview.localCopy != null) "预览本会话复制" else "预览跨会话复制", onDismiss)
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(16.dp),
@@ -344,6 +438,15 @@ private fun ContextCopyPreviewSheet(
                 Text(target.conversation.title.ifBlank { "未命名会话" }, style = MaterialTheme.typography.titleMedium)
                 Text(target.label(), color = MaterialTheme.colorScheme.primary)
                 Text(positionLabel(target.conversation, preview.position))
+                TextButton(enabled = !working && contents.messages.isNotEmpty(), onClick = {
+                    val chat = target.conversation
+                    val rows = contents.preparedMessages
+                    inspect = RequestDraft(
+                        settings, chat, rows,
+                        chat.insertContextNodes(preview.position, rows.map { MessageNode.of(it) }).currentMessages,
+                        label = "复制片段", description = "按目标分支和插入位置预览，尚未写入目标会话。",
+                    )
+                }) { Text("查看请求") }
             }
             if (contents.omittedToolItems > 0) item {
                 Text("已略过 ${contents.omittedToolItems} 项未配对或未结束的工具记录。", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -360,7 +463,7 @@ private fun ContextCopyPreviewSheet(
         error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onDismiss, enabled = !working) { Text("取消预览") }
-            Button(onClick = onSave, enabled = !working && contents.messages.isNotEmpty()) { Text("复制并打开目标") }
+            Button(onClick = onSave, enabled = !working && contents.messages.isNotEmpty()) { Text(if (fixedDestination) "复制到此位置" else "复制并打开目标") }
         }
     }
 }
@@ -372,9 +475,19 @@ fun ContextInsertionSheet(conversation: Conversation, initialPosition: ContextIn
     var position by remember(conversation.id) { mutableStateOf(initialPosition) }
     var mode by remember { mutableStateOf("choose") }
     var choosingPosition by remember { mutableStateOf(false) }
-    if (mode == "new") {
+    val settings = LocalSettings.current
+    if (mode == "raw") {
+        RawContextInsertion(conversation, position, onDismiss = { mode = "choose" }, onInserted = onInserted)
+    } else if (mode == "new") {
         val draft = remember { UIMessage(role = MessageRole.USER, parts = emptyList()) }
         MessagePartsEditor(draft, { mode = "choose" }, title = "新建上下文", allowRoleChange = true, isNew = true,
+            adjustmentContext = { edited -> conversation.insertContextNodes(position, listOf(MessageNode.of(edited))).currentMessages },
+            requestDraft = { edited ->
+                val rows = conversation.insertContextNodes(position, listOf(MessageNode.of(edited))).currentMessages
+                RequestDraft(settings, conversation, listOf(edited), rows)
+            },
+            enabledSkills = LocalSettings.current.getAssistantOf(conversation).enabledSkills,
+            toolHistory = conversation.currentMessages,
             loadTools = { service.authorizedContextTools(conversation.id) }, onSave = { edited, _ ->
                 val nodes = service.insertContextMessages(conversation.id, position, listOf(edited)); onInserted(nodes)
             })
@@ -386,13 +499,85 @@ fun ContextInsertionSheet(conversation: Conversation, initialPosition: ContextIn
                 item { CardGroup { item(onClick = { choosingPosition = true }, overlineContent = { Text("插入位置") }, headlineContent = { Text(positionLabel(conversation, position), maxLines = 3, overflow = TextOverflow.Ellipsis) }, trailingContent = { Icon(HugeIcons.ArrowDown01, null) }) } }
                 item { CardGroup {
                     item(onClick = { mode = "new" }, leadingContent = { CardGroupIcon(HugeIcons.Add01) }, headlineContent = { Text("新建上下文") }, supportingContent = { Text("创建正文、思考、附件或工具内容") })
+                    item(onClick = { mode = "raw" }, leadingContent = { CardGroupIcon(HugeIcons.Code) }, headlineContent = { Text("导入原始请求") }, supportingContent = { Text("从请求 JSON 中选取消息、思考和工具记录") })
+                    item(onClick = { mode = "local" }, leadingContent = { CardGroupIcon(HugeIcons.GitFork) }, headlineContent = { Text("从本会话复制") }, supportingContent = { Text("从当前或其他分支多选消息，预览后插入副本") })
                     item(onClick = { mode = "import" }, leadingContent = { CardGroupIcon(HugeIcons.Copy01) }, headlineContent = { Text("从其他会话导入") }, supportingContent = { Text("按助手筛选和搜索来源，选择需要的消息") })
                 } }
             } else {
-                item { ContextTransferPanel(fixedTarget = conversation, initialPosition = position, onPositionChange = { position = it }, onDone = { _, nodes -> onInserted(nodes) }) }
+                item {
+                    ContextTransferPanel(
+                        fixedSource = conversation.takeIf { mode == "local" },
+                        fixedTarget = conversation,
+                        initialPosition = position,
+                        onPositionChange = { position = it },
+                        onDone = { _, nodes -> onInserted(nodes) },
+                    )
+                }
                 item { TextButton(onClick = { mode = "choose" }) { Text("返回插入方式") } }
             }
         }
     }
     if (choosingPosition) ContextPositionPicker(conversation, { choosingPosition = false }) { position = it; choosingPosition = false }
+}
+
+@Composable
+internal fun RawContextInsertion(
+    conversation: Conversation,
+    initialPosition: ContextInsertionPosition,
+    initialBody: String = "",
+    onDismiss: () -> Unit,
+    onInserted: (List<Uuid>) -> Unit,
+) {
+    val service: ChatService = koinInject()
+    val storage: FilesManager = koinInject()
+    val target = remember(conversation.id) { conversation }
+    val settings = LocalSettings.current
+    var inspect by remember { mutableStateOf<RequestDraft?>(null) }
+    var position by remember { mutableStateOf(initialPosition) }
+    var picking by remember { mutableStateOf(false) }
+    var branch by remember { mutableStateOf<Result<String?>?>(null) }
+    LaunchedEffect(target.id) {
+        branch = try {
+            Result.success(service.contextBranchId(target.id))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+    RawRequestImportSheet(
+        action = "插入所选消息",
+        destination = target.title.ifBlank { "当前会话" } + " · 当前分支",
+        initialBody = initialBody,
+        onDismiss = onDismiss,
+        extraAction = "查看插入后请求",
+        onExtra = { rows ->
+            inspect = RequestDraft(
+                settings, target, rows,
+                target.insertContextNodes(position, rows.map { MessageNode.of(it) }).currentMessages,
+                label = "所选片段",
+                description = "按目标分支和插入位置预览。尚未写入聊天或保存附件。",
+                startFull = true,
+            )
+        },
+        targetControl = {
+            CardGroup {
+                item(
+                    onClick = { picking = true },
+                    overlineContent = { Text("插入位置") },
+                    headlineContent = { Text(positionLabel(target, position), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    trailingContent = { Icon(HugeIcons.ArrowDown01, null) },
+                )
+            }
+        },
+    ) { rows ->
+        val snapshot = checkNotNull(branch) { "正在读取分支，请稍后重试" }
+        check(snapshot.isSuccess) { "无法确认目标分支，请重新打开导入" }
+        val nodes = storage.withImportedImages(rows) { owned, _ ->
+            service.insertRawContext(target, snapshot.getOrNull(), position, owned)
+        }
+        onInserted(nodes)
+    }
+    inspect?.let { draft -> DraftRequestSheet(draft, onDismiss = { inspect = null }) }
+    if (picking) ContextPositionPicker(target, { picking = false }) { position = it; picking = false }
 }

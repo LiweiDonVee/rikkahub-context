@@ -3,6 +3,7 @@ package me.rerere.ai.agent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -34,6 +35,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.milliseconds
 
 class AgentLoopTest {
     private val model = Model(modelId = "test-model")
@@ -111,12 +113,85 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `a burst followed by silence publishes its pending frame before completion`() = runTest {
+        val previews = mutableListOf<String>()
+        val capture = object : AgentHooks by hooks {
+            override suspend fun previewStep(message: UIMessage, newPartsFrom: Int): UIMessage {
+                previews.add(message.toText())
+                return message
+            }
+        }
+        provider.stream {
+            emit(StreamChunk.TextStart("burst"))
+            emit(StreamChunk.TextDelta("burst", "<thi"))
+            emit(StreamChunk.TextDelta("burst", "nk>plan</think>answer"))
+            delay(200)
+            assertEquals("<think>plan</think>answer", previews.last())
+            emit(StreamChunk.TextEnd("burst"))
+            finish()
+        }
+        runToEnd(request().copy(previewInterval = 50.milliseconds), capture)
+    }
+
+    @Test
+    fun interruptedToolRetainsPendingInputAndUsageWithoutExecution() = runTest {
+        val interrupted = CompletableDeferred<UIMessage>()
+        var runs = 0
+        provider.stream {
+            text("shown")
+            usage(11, 3)
+            emit(StreamChunk.ToolCallStart("call", "search"))
+            emit(StreamChunk.ToolCallDelta("call", inputDelta = "{"))
+            emit(StreamChunk.ToolCallDelta("call", inputDelta = "\"q\":"))
+            delay(1)
+            throw IOException("interrupted")
+        }
+        val capture = object : AgentHooks by hooks {
+            override suspend fun interruptedPreview(message: UIMessage) {
+                interrupted.complete(message)
+            }
+        }
+        val search = tool("search") {
+            runs++
+            ok()
+        }
+        val failure = runCatching {
+            runToEnd(request(tools = listOf(search)).copy(previewInterval = 1.days), capture)
+        }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        val frame = interrupted.await()
+        assertEquals("{\"q\":", frame.tool("call").input)
+        assertFalse(frame.tool("call").isExecuted)
+        assertEquals(3, frame.usage?.completionTokens)
+        assertEquals(0, runs)
+    }
+
+    @Test
+    fun retryDiscardsPendingTailAndNormalCloseWithoutFinishKeepsNewTail() = runTest {
+        provider.stream {
+            emit(StreamChunk.TextDelta("t", "old"))
+            emit(StreamChunk.TextDelta("t", "-pending"))
+            delay(1)
+            throw IOException("retry")
+        }
+        provider.stream {
+            emit(StreamChunk.TextDelta("t", "new"))
+            emit(StreamChunk.TextDelta("t", "-tail"))
+        }
+        val result = runToEnd(request(retry = RetryPolicy.NETWORK).copy(previewInterval = 1.days))
+        assertEquals("new-tail", result.finished().message.toText())
+        assertEquals(2, provider.requests.size)
+    }
+
+    @Test
     fun `cancelled stream retains chunks received after the most recent preview`() = runTest {
         val received = CompletableDeferred<Unit>()
         val interrupted = CompletableDeferred<UIMessage>()
         provider.stream {
             text("shown")
-            text(" and retained")
+            emit(StreamChunk.TextDelta("pending", " and"))
+            emit(StreamChunk.TextDelta("pending", " retained"))
+            delay(1)
             received.complete(Unit)
             awaitCancellation()
         }

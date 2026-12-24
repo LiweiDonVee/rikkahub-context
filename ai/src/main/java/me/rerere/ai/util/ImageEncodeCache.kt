@@ -1,6 +1,7 @@
 package me.rerere.ai.util
 
 import android.util.Log
+import kotlinx.coroutines.asContextElement
 import java.io.File
 import java.security.MessageDigest
 
@@ -20,6 +21,10 @@ object ImageEncodeCache {
 
     @Volatile
     private var dir: File? = null
+
+    // Preview must not write JPEGs or touch the LRU timestamps of existing files.
+    private val bypass = ThreadLocal<Boolean>()
+    internal fun withoutDiskCache() = bypass.asContextElement(true)
 
     fun init(cacheDir: File) {
         dir = cacheDir.resolve("encoded_images")
@@ -55,6 +60,7 @@ object ImageEncodeCache {
     }
 
     private fun fileOf(key: String): File? {
+        if (bypass.get() == true) return null
         val dir = dir ?: return null
         return dir.resolve("${sha256("$VERSION|$key")}.jpg")
     }

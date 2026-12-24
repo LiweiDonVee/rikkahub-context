@@ -1,12 +1,16 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import me.rerere.ai.context.contextText
@@ -20,6 +24,12 @@ import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.ai.withImportedImages
+import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.ui.components.context.DraftRequestSheet
+import me.rerere.rikkahub.ui.components.context.RequestDraft
+import me.rerere.rikkahub.ui.components.context.RawRequestImportSheet
 import me.rerere.rikkahub.ui.components.context.MessagePartsEditor
 import me.rerere.rikkahub.ui.components.context.contextPartLabel
 import me.rerere.rikkahub.ui.components.context.contextRoleLabel
@@ -36,7 +46,13 @@ fun AssistantPresetMessages(assistant: Assistant, settings: Settings, onUpdate: 
     var editing by remember(assistant.id) { mutableStateOf<UIMessage?>(null) }
     var creating by remember { mutableStateOf(false) }
     var undo by remember { mutableStateOf<List<UIMessage>?>(null) }
+    var input by remember(assistant.id) { mutableStateOf<String?>(null) }
+    var inspect by remember(assistant.id) { mutableStateOf<RequestDraft?>(null) }
+    val storage: FilesManager = koinInject()
     val tools: ChatToolFactory = koinInject()
+    val allowed = listOf(MessageRole.USER, MessageRole.ASSISTANT)
+    fun draft(fragment: List<UIMessage>, rows: List<UIMessage>) =
+        presetRequestDraft(settings, assistant, fragment, rows)
     fun update(messages: List<UIMessage>) { undo = assistant.presetMessages; onUpdate(assistant.copy(presetMessages = messages)) }
     Column(Modifier.fillMaxWidth()) {
         SectionHeader(title = stringResource(R.string.assistant_page_preset_messages), description = stringResource(R.string.assistant_page_preset_messages_desc), action = {
@@ -46,6 +62,13 @@ fun AssistantPresetMessages(assistant: Assistant, settings: Settings, onUpdate: 
                 editing = UIMessage(role = next, parts = listOf(UIMessagePart.Text("")))
             })
         })
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { input = "" }) { Text("导入原始请求") }
+            TextButton(
+                enabled = assistant.presetMessages.isNotEmpty(),
+                onClick = { inspect = draft(assistant.presetMessages, assistant.presetMessages) },
+            ) { Text("查看请求") }
+        }
         CardGroup {
             if (assistant.presetMessages.isEmpty()) item(headlineContent = { Text("还没有预填充消息") }, supportingContent = { Text("新会话会沿用这里配置的消息和顺序。") }, leadingContent = { CardGroupIcon(HugeIcons.Message01) })
             assistant.presetMessages.forEachIndexed { index, message ->
@@ -65,10 +88,39 @@ fun AssistantPresetMessages(assistant: Assistant, settings: Settings, onUpdate: 
         }
         if (undo != null) TextButton(onClick = { onUpdate(assistant.copy(presetMessages = undo!!)); undo = null }) { Text("撤销调整") }
     }
+    inspect?.let { request ->
+        DraftRequestSheet(request, onDismiss = { inspect = null }) {
+            inspect = null
+            input = it
+        }
+    }
+    input?.let { source ->
+        val expected = remember { assistant.presetMessages }
+        RawRequestImportSheet(
+            action = "追加到预填充",
+            destination = "助手预填充 · 只影响此后创建的新会话",
+            initialBody = source,
+            allowedRoles = allowed.toSet(),
+            onDismiss = { input = null },
+        ) { rows ->
+            storage.withImportedImages(rows) { prepared, _ ->
+                onSaveMessages(expected, expected + prepared)
+                undo = expected
+                input = null
+            }
+        }
+    }
     editing?.let { original ->
         MessagePartsEditor(message = original, title = if (creating) "添加预填充消息" else "编辑预填充消息", allowRoleChange = true, isNew = creating,
-            roleOptions = listOf(MessageRole.USER, MessageRole.ASSISTANT),
+            roleOptions = allowed,
+            requestDraft = { edited ->
+                val history = if (creating) assistant.presetMessages + edited
+                else assistant.presetMessages.map { if (it.id == original.id) edited else it }
+                draft(listOf(edited), history)
+            },
             onDismiss = { editing = null },
+            enabledSkills = assistant.enabledSkills,
+            toolHistory = assistant.presetMessages,
             loadTools = {
                 val model = settings.findModelById(assistant.chatModelId ?: settings.chatModelId) ?: error("请先为助手选择模型，再添加工具调用")
                 tools.createTools(settings, assistant, model, Uuid.random())
@@ -87,3 +139,22 @@ fun AssistantPresetMessages(assistant: Assistant, settings: Settings, onUpdate: 
         )
     }
 }
+
+internal fun presetRequestDraft(
+    settings: Settings,
+    assistant: Assistant,
+    fragment: List<UIMessage>,
+    rows: List<UIMessage>,
+    startFull: Boolean = false,
+    label: String = "预填充片段",
+    description: String = "按该助手的配置和预填充内容组装。试填只用于预览，不创建会话。",
+) = RequestDraft(
+    settings = settings.copy(assistants = settings.assistants.map { if (it.id == assistant.id) assistant else it }),
+    conversation = Conversation(assistantId = assistant.id, messageNodes = emptyList()),
+    fragment = fragment,
+    history = rows,
+    label = label,
+    description = description,
+    sample = true,
+    startFull = startFull,
+)

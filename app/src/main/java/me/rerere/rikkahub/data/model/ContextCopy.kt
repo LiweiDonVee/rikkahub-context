@@ -13,7 +13,14 @@ import me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
-internal data class ContextCopyContent(val messages: List<UIMessage>, val omittedToolItems: Int)
+internal data class ContextCopyContent(val messages: List<UIMessage>, val omittedToolItems: Int) {
+    // Reserve the destination IDs once. Preview only reads the original attachments.
+    val preparedMessages by lazy { messages.map { it.prepareForContextTransfer() } }
+
+    fun materialize(copyFile: (String) -> String) = preparedMessages.map { message ->
+        message.copy(parts = message.parts.map { it.mapLocalFileUrls(copyFile) })
+    }
+}
 
 /** Project the selected history once for both the preview and the eventual write. */
 @Suppress("DEPRECATION")
@@ -133,21 +140,20 @@ internal fun Conversation.prepareContextCopy(selectedIds: Set<Uuid>, mode: Strin
     return ContextCopyContent(messages, omitted)
 }
 
-internal fun UIMessage.copyForContextTransfer(copyFile: (String) -> String): UIMessage =
+private fun UIMessage.prepareForContextTransfer(): UIMessage =
     copy(
         id = Uuid.random(),
         contextState = contextState.copy(tavernWorldState = null),
         parts = parts.map { part ->
-            val cloned = part.mapLocalFileUrls(copyFile)
-            if (cloned is UIMessagePart.Tool) {
+            if (part is UIMessagePart.Tool) {
                 val keepAnswer =
-                    cloned.toolName == ASK_USER_TOOL_NAME && cloned.approvalState is ToolApprovalState.Answered
-                cloned.copy(
+                    part.toolName == ASK_USER_TOOL_NAME && part.approvalState is ToolApprovalState.Answered
+                part.copy(
                     toolCallId = "ctx_${Uuid.random()}",
-                    approvalState = if (keepAnswer) cloned.approvalState else ToolApprovalState.Pending,
+                    approvalState = if (keepAnswer) part.approvalState else ToolApprovalState.Pending,
                 )
             } else {
-                cloned
+                part
             }
         },
     )

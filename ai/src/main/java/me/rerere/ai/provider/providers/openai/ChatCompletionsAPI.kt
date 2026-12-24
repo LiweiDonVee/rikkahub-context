@@ -71,7 +71,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
-import kotlin.time.Clock
 
 private const val TAG = "ChatCompletionsAPI"
 
@@ -228,7 +227,8 @@ class ChatCompletionsAPI(
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
     }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
-    private fun buildChatCompletionRequest(
+    @JvmName("buildChatCompletionRequest")
+    internal fun buildChatCompletionRequest(
         messages: List<UIMessage>,
         params: TextGenerationParams,
         providerSetting: ProviderSetting.OpenAI,
@@ -773,14 +773,10 @@ class ChatCompletionsAPI(
         val role = MessageRole.fromValueOrNull(jsonObject["role"]?.jsonPrimitiveOrNull?.contentOrNull)
             ?: MessageRole.ASSISTANT
 
-        val parsedContent = parseChatCompletionsContent(jsonObject["content"])
-        val content = parsedContent.text
-        val reasoning = jsonObject["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
-            ?: jsonObject["reasoning"]?.jsonPrimitiveOrNull?.contentOrNull
-            ?: parsedContent.reasoning
         val reasoningMetadata = jsonObject["reasoning_details"]?.jsonArrayOrNull?.let {
             OpenRouterReasoningMetadata(reasoningDetails = it).toMetadata()
         }
+        val content = parseChatCompletionsContent(jsonObject, reasoningMetadata)
         val toolCalls = jsonObject["tool_calls"] as? JsonArray ?: JsonArray(emptyList())
         val images = jsonObject["images"]?.jsonArrayOrNull.orEmpty()
         // Some compatible endpoints return image_url blocks in content instead of message.images.
@@ -795,16 +791,8 @@ class ChatCompletionsAPI(
         return UIMessage(
             role = role,
             parts = buildList {
-                if (!reasoning.isNullOrEmpty() || reasoningMetadata != null) {
-                    add(
-                        UIMessagePart.Reasoning(
-                            reasoning = reasoning.orEmpty(),
-                            createdAt = Clock.System.now(),
-                            finishedAt = null,
-                            metadata = reasoningMetadata,
-                        )
-                    )
-                }
+                // Keep the existing tool boundary between initial reasoning and visible content.
+                addAll(content.takeWhile { it is UIMessagePart.Reasoning })
                 toolCalls.forEach { toolCalls ->
                     val type = toolCalls.jsonObject["type"]?.jsonPrimitive?.contentOrNull
                     if (!type.isNullOrEmpty() && type != "function") error("tool call type not supported: $type")
@@ -822,7 +810,7 @@ class ChatCompletionsAPI(
                         )
                     )
                 }
-                if (content.isNotEmpty()) add(UIMessagePart.Text(content))
+                addAll(content.dropWhile { it is UIMessagePart.Reasoning })
                 val seen = mutableSetOf<String>()
                 (images + contentImages).forEach { image ->
                     val imageObject = image.jsonObjectOrNull ?: return@forEach

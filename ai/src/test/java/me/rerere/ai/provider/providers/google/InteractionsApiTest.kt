@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.context.withWebSearchValues
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
@@ -155,6 +156,17 @@ class InteractionsApiTest {
         assertFalse(body.containsKey("system_instruction"))
         assertFalse(body.containsKey("generation_config"))
         assertFalse(body.containsKey("tools"))
+    }
+
+    @Test
+    fun editedWebSearchReplaysPairedSteps() {
+        val steps = """[{"type":"google_search_call","id":"gs","arguments":{"queries":["old"]},"signature":"a"},
+            {"type":"google_search_result","call_id":"gs","result":[{"search_suggestions":"old result"}],"signature":"b"}]"""
+        val message = api.parseInteraction(buildJsonObject { put("steps", json.parseToJsonElement(steps)) }).message
+        val tool = message.parts.single() as UIMessagePart.ServerTool
+        val edited = tool.withWebSearchValues(listOf("new", "new result"))
+        val input = api.buildInput(listOf(UIMessage.user("search"), message.copy(parts = listOf(edited))))
+        assertEquals(json.parseToJsonElement(steps.replace("old", "new")).jsonArray.toList(), input.takeLast(2))
     }
 
     @Test

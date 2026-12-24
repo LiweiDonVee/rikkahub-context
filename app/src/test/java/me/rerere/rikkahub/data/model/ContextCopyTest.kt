@@ -20,7 +20,9 @@ class ContextCopyTest {
         val preview = source.prepareContextCopy(setOf(message.id), "original")
         assertEquals(1, preview.omittedToolItems)
         assertEquals(listOf(one, two), preview.messages.single().getTools())
-        val copied = preview.messages.single().copyForContextTransfer { error("No attachments") }
+        val draft = preview.preparedMessages.single()
+        val copied = preview.materialize { error("No attachments") }.single()
+        assertEquals(draft, copied)
         assertTrue(copied.contextState.manualToolExecution)
         assertNotEquals(message.id, copied.id)
         assertEquals(2, copied.getTools().map { it.toolCallId }.toSet().size)

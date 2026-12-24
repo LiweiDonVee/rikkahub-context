@@ -24,7 +24,6 @@ import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
-import kotlin.time.Clock
 
 internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
     private val streamState = ChatCompletionsStreamState()
@@ -94,26 +93,13 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
     private fun parseMessage(payload: JsonObject): UIMessage {
         val role = MessageRole.fromValueOrNull(payload["role"]?.jsonPrimitiveOrNull?.contentOrNull)
             ?: MessageRole.ASSISTANT
-        val parsedContent = parseChatCompletionsContent(payload["content"])
-        val content = parsedContent.text
-        val reasoning = payload["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
-            ?: payload["reasoning"]?.jsonPrimitiveOrNull?.contentOrNull
-            ?: parsedContent.reasoning
         val reasoningMetadata = accumulateReasoningDetails(payload["reasoning_details"]?.jsonArrayOrNull)
         val images = payload["images"] as? JsonArray ?: JsonArray(emptyList())
 
         return UIMessage(
             role = role,
             parts = buildList {
-                if (!reasoning.isNullOrEmpty() || reasoningMetadata != null) {
-                    add(UIMessagePart.Reasoning(
-                        reasoning = reasoning.orEmpty(),
-                        createdAt = Clock.System.now(),
-                        finishedAt = null,
-                        metadata = reasoningMetadata,
-                    ))
-                }
-                if (content.isNotEmpty()) add(UIMessagePart.Text(content))
+                addAll(parseChatCompletionsContent(payload, reasoningMetadata, reasoningDetailsByIndex))
                 images.forEach { image ->
                     val imageObject = image.jsonObjectOrNull ?: return@forEach
                     if (imageObject["type"]?.jsonPrimitive?.contentOrNull != "image_url") return@forEach
@@ -207,9 +193,9 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
                         addAll(closeTools())
                         val id = reasoningId ?: nextId(sourceId, "reasoning").also {
                             reasoningId = it
-                            add(StreamChunk.ReasoningStart(it, part.metadata))
+                            add(StreamChunk.ReasoningStart(it, part.metadata, part.reasoningType))
                         }
-                        add(StreamChunk.ReasoningDelta(id, part.reasoning, part.metadata))
+                        add(StreamChunk.ReasoningDelta(id, part.reasoning, part.metadata, part.reasoningType))
                     }
                     is UIMessagePart.Tool -> {
                         addAll(closeText())

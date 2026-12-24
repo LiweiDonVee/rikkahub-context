@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.mediacreation
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.os.Bundle
 import android.util.Base64
 import android.view.KeyEvent
@@ -34,6 +35,8 @@ import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.MediaCreationDAO
 import me.rerere.rikkahub.data.db.entity.MediaCreationSessionEntity
+import me.rerere.rikkahub.data.model.MediaCreationAsset
+import me.rerere.rikkahub.data.model.MediaModelCatalog
 import me.rerere.rikkahub.data.model.MediaCreationStatus
 import me.rerere.rikkahub.data.model.MediaCreationDraft
 import me.rerere.rikkahub.data.model.MediaCreationParams
@@ -660,6 +663,110 @@ class MediaModelDiscoveryUiTest {
     }
 
     @Test
+    fun explicitChatRetryAfterUnsupportedImages() = runBlocking<Unit> {
+        ImageServer(rejectEdits = true).use { server ->
+            val alias = Model(
+                modelId = "studio-alias", displayName = "Personal brush",
+                mediaImageRoute = ImageGenerationRoute.IMAGES,
+                inputModalities = listOf(Modality.TEXT, Modality.IMAGE),
+                customHeaders = listOf(
+                      CustomHeader("X-Fixture", "synthetic-header"),
+                      CustomHeader("Authorization", "Custom fixture"),
+                  ),
+            )
+            val provider = ProviderSetting.OpenAI(
+                name = providerName, baseUrl = server.baseUrl + "images/generations", apiKey = "synthetic-key",
+                models = listOf(Model(modelId = "relay-x", displayName = "Starter", type = ModelType.IMAGE), alias),
+            )
+            val now = System.currentTimeMillis()
+            koin.get<MediaCreationDAO>().insertSession(
+                MediaCreationSessionEntity(sessionId.toString(), "Route test", "{}", now, now),
+            )
+            try {
+                store.update { it.copy(providers = listOf(provider) + it.providers) }
+                val before = store.awaitLoaded()
+                val retry = "改用 Chat 重试"
+                val prompt = "Add sunlight"
+                val history = "Base color"
+                open().use {
+                    await("starter model") { visible("Starter") }
+                    val generate = context.getString(R.string.media_creation_page_generate)
+                    val reference = context.getString(R.string.media_creation_page_use_as_reference)
+                    enter(history)
+                    click(generate)
+                    click(reference)
+                    await("source image selected") { repository.getSession(sessionId)!!.draft.assets.size == 1 }
+                    click(context.getString(R.string.media_creation_page_select_model))
+                    await("unified model picker") { visible(providerName) && visible(alias.displayName) }
+                    click(alias.displayName)
+                    await("selected Images alias") { visible(alias.displayName) && visible(generate) }
+                    click(context.getString(R.string.media_creation_page_params))
+                    click("高")
+                    click(context.getString(R.string.common_save))
+                    await("returned to editor") { visible(generate) }
+                    enter(prompt)
+                    click(generate)
+                    await("unsupported endpoint with manual alternative") {
+                        repository.getRecordsOfSession(sessionId).singleOrNull { it.modelId == alias.modelId }
+                            ?.status == MediaCreationStatus.FAILED && visible(retry)
+                    }
+                    val failed = repository.getRecordsOfSession(sessionId).single { it.modelId == alias.modelId }
+                    check("404" in failed.error.orEmpty())
+                    check(repository.resolve(failed.inputs.single().path).isFile)
+                    screenshot("unsupported-images")
+                    val routes = listOf("POST /fixture/v1/images/generations HTTP/1.1", "POST /fixture/v1/images/edits HTTP/1.1")
+                    assertEquals(routes, server.requests.map { it.line })
+                    val edit = server.requests.last()
+                    check(edit.header("Content-Type").startsWith("multipart/form-data;"))
+                    check(listOf(alias.modelId, prompt, "name=\"image\"", "name=\"quality\"", "high").all { it in edit.body })
+                    check(history !in edit.body)
+                    click(retry)
+                    await("manual Chat retry with image result") {
+                        repository.getRecordsOfSession(sessionId).any {
+                            it.modelId == alias.modelId && it.status == MediaCreationStatus.SUCCEEDED
+                        } && !visible(retry) && visible(reference)
+                    }
+                    val result = repository.getRecordsOfSession(sessionId).single {
+                        it.modelId == alias.modelId && it.status == MediaCreationStatus.SUCCEEDED
+                    }
+                    check(server.first.contentEquals(repository.resolve(result.outputs.single().path).readBytes()))
+                    screenshot("manual-chat-retry")
+                    assertEquals(routes + "POST /fixture/v1/chat/completions HTTP/1.1", server.requests.map { it.line })
+                    val chat = server.requests.last()
+                    assertEquals("synthetic-header", chat.header("X-Fixture"))
+                    assertEquals("Custom fixture", chat.header("Authorization"))
+                    check(history !in chat.body)
+                    val json = Json.parseToJsonElement(chat.body).jsonObject
+                    assertEquals(JsonPrimitive(alias.modelId), json["model"])
+                    val imagesOnly = setOf("prompt", "image", "n", "size", "quality", "background", "output_format",
+                        "output_compression", "response_format", "moderation", "input_fidelity")
+                    check(json.keys.none { it in imagesOnly })
+                    val message = json.getValue("messages").jsonArray.single().jsonObject
+                    assertEquals(JsonPrimitive("user"), message["role"])
+                    val parts = message.getValue("content").jsonArray.map { it.jsonObject }
+                    assertEquals(2, parts.size)
+                    check(parts.single { "text" in it }["text"] == JsonPrimitive(prompt))
+                    val url = parts.single { "image_url" in it }.getValue("image_url").jsonObject.getValue("url").jsonPrimitive.content
+                    check(url.startsWith("data:image/"))
+                    val bytes = Base64.decode(url.substringAfter(";base64,"), Base64.DEFAULT)
+                    val bitmap = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+                    val pixel = bitmap.getPixel(0, 0)
+                    check(bitmap.width == 2 && bitmap.height == 2)
+                    check(Color.blue(pixel) > 245 && Color.red(pixel) < 10 && Color.green(pixel) < 10)
+                    bitmap.recycle()
+                    val after = store.awaitLoaded()
+                    check(before.providers.single { it.id == provider.id } == after.providers.single { it.id == provider.id })
+                    assertEquals(before.chatModelId, after.chatModelId)
+                    android.util.Log.i("MediaRouteUi", "edits=404 autoRetry=0 manualChat=1 userMessages=1 reference=blue output=matched alias=unchanged")
+                }
+            } finally {
+                store.update { it.copy(providers = it.providers.filterNot { p -> p.id == provider.id }) }
+                repository.deleteSession(sessionId)
+            }
+        }
+    }
+
+    @Test
     fun customAliasEditsAReferenceWithoutReplacingItsChatConfiguration() = runBlocking {
         ImageServer().use { server ->
             val original = Model(
@@ -730,6 +837,103 @@ class MediaModelDiscoveryUiTest {
         }
     }
 
+    @Test
+    fun rawStudioImportCancelApplyAndInspectImageEdit() = runBlocking<Unit> {
+        ImageServer().use { server ->
+            val alias = Model(
+                modelId = "studio-alias", displayName = "Personal brush",
+                mediaImageRoute = ImageGenerationRoute.IMAGES,
+                inputModalities = listOf(Modality.TEXT, Modality.IMAGE),
+            )
+            val starter = Model(modelId = "relay-x", displayName = "Starter", type = ModelType.IMAGE)
+            val provider = ProviderSetting.OpenAI(
+                name = providerName, baseUrl = server.baseUrl, apiKey = "synthetic-key", models = listOf(starter, alias),
+            )
+            val models = MediaModelCatalog(emptyList(), listOf(provider)).selections
+            val aliasId = models.single { it.model.modelId == alias.modelId }.model.id
+            val source = File(repository.draftDir(sessionId), "private-reference.png")
+            val prompt = "Add soft sunlight"
+            val raw = """{"model":"ignored-model","prompt":"$prompt","quality":"high","image":"file:///ignored.png"}"""
+            suspend fun preview() {
+                click("媒体请求 JSON")
+                click("导入原始请求")
+                await("raw body editor") { visible("编辑正文") && visible("预览导入") }
+                enter(raw)
+                click("预览导入")
+                await("preview ready") { visible("应用到草稿") && visible(prompt) }
+            }
+            suspend fun verifyNoSubmission() {
+                check(server.requests.isEmpty()) { "Preview contacted the image provider" }
+                check(repository.getRecordsOfSession(sessionId).isEmpty()) { "Preview submitted a media task" }
+            }
+            try {
+                // Seed a local reference directly, so the entire workflow has a zero-request baseline.
+                source.parentFile!!.mkdirs()
+                source.writeBytes(server.first)
+                val initial = MediaCreationDraft(
+                    modelId = models.single { it.model.modelId == starter.modelId }.model.id,
+                    prompt = "Base color",
+                    assets = listOf(MediaCreationAsset(repository.relativePath(source))),
+                )
+                val now = System.currentTimeMillis()
+                koin.get<MediaCreationDAO>().insertSession(
+                    MediaCreationSessionEntity(sessionId.toString(), "Raw studio", Json.encodeToString(initial), now, now),
+                )
+                store.update { it.copy(providers = listOf(provider) + it.providers) }
+                val selected = initial.copy(modelId = aliasId)
+                val applied = selected.copy(prompt = prompt, params = selected.params.copy(quality = "high"))
+                open().use {
+                    await("seeded studio") { visible(starter.displayName) && visible(initial.prompt) }
+                    click(context.getString(R.string.media_creation_page_select_model))
+                    click(alias.displayName)
+                    await("selected image alias with original reference") {
+                        visible(alias.displayName) && repository.getSession(sessionId)?.draft == selected
+                    }
+                    preview()
+                    click("关闭媒体请求")
+                    await("cancel back to composer") { visible(initial.prompt) && !visible("关闭媒体请求") }
+                    delay(750) // Wait past the draft autosave debounce before checking cancel.
+                    assertEquals(selected, repository.getSession(sessionId)?.draft)
+                    verifyNoSubmission()
+                    preview()
+                    click("应用到草稿")
+                    await("persisted prompt, quality, alias and original asset") {
+                        visible(prompt) && !visible("关闭媒体请求") && repository.getSession(sessionId)?.draft == applied
+                    }
+                    verifyNoSubmission()
+                }
+                open().use {
+                    await("reopen edited draft") { visible(alias.displayName) && visible(prompt) }
+                    click("媒体请求 JSON")
+                    await("multipart image edit preview") {
+                        visible("查看请求") && visible("表单字段") &&
+                            find { it.text?.contains("multipart/form-data") == true } != null &&
+                            find { it.text?.startsWith("{") == true } != null
+                    }
+                    val summary = checkNotNull(find { it.text?.startsWith("{") == true }?.text).toString()
+                    val fields = Json.parseToJsonElement(summary).jsonObject
+                    assertEquals(JsonPrimitive(alias.modelId), fields["model"])
+                    assertEquals(JsonPrimitive(prompt), fields["prompt"])
+                    assertEquals(JsonPrimitive("high"), fields["quality"])
+                    val image = fields.getValue("image").jsonObject
+                    assertEquals(setOf("type", "bytes"), image.keys)
+                    assertEquals(JsonPrimitive("image/png"), image["type"])
+                    assertEquals(JsonPrimitive(source.length()), image["bytes"])
+                    check(listOf(context.filesDir.path, source.name, repository.relativePath(source), "file://", "data:image/",
+                        "iVBORw0KGgo", "synthetic-key", "ignored-model", "ignored.png").none { it in summary })
+                    check(source.readBytes().contentEquals(server.first))
+                    screenshot("raw-studio", "raw-studio.png")
+                    click("关闭媒体请求")
+                    await("back to persisted draft") { visible(prompt) && !visible("关闭媒体请求") }
+                    verifyNoSubmission()
+                }
+            } finally {
+                store.update { it.copy(providers = it.providers.filterNot { p -> p.id == provider.id }) }
+                repository.deleteSession(sessionId)
+            }
+        }
+    }
+
     // Opt-in public GET only. The default instrumentation suite never contacts a provider.
     @Test
     fun selectFromPublicOpenRouterCatalog() = runBlocking {
@@ -779,11 +983,11 @@ class MediaModelDiscoveryUiTest {
         }
     }
 
-    private suspend fun screenshot(name: String) {
-        if (InstrumentationRegistry.getArguments().getString("mediaScreenshots") != "true") return
+    private suspend fun screenshot(name: String, requiredFile: String? = null) {
+        if (requiredFile == null && InstrumentationRegistry.getArguments().getString("mediaScreenshots") != "true") return
         delay(550)
         val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
-        File(context.getExternalFilesDir(null), "media-$name.png").outputStream().use {
+        File(context.getExternalFilesDir(null), requiredFile ?: "media-$name.png").outputStream().use {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
         bitmap.recycle()
@@ -842,7 +1046,7 @@ class MediaModelDiscoveryUiTest {
     }
 }
 
-private class ImageServer(private val wide: WidePng? = null) : Closeable {
+private class ImageServer(private val wide: WidePng? = null, private val rejectEdits: Boolean = false) : Closeable {
     data class Request(val line: String, val headers: List<String>, val body: String) {
         fun header(name: String) = headers.single { it.startsWith("$name:", true) }.substringAfter(':').trim()
     }
@@ -912,6 +1116,12 @@ private class ImageServer(private val wide: WidePng? = null) : Closeable {
                     return@use
                 }
                 val (code, reply) = when {
+                    rejectEdits && line.startsWith("POST /fixture/v1/images/edits ") ->
+                        404 to """{"error":{"code":"unsupported_endpoint","message":"Unsupported endpoint"}}"""
+                    rejectEdits && line.startsWith("POST /fixture/v1/chat/completions ") -> {
+                        val encoded = Base64.encodeToString(first, Base64.NO_WRAP)
+                        200 to """{"choices":[{"message":{"role":"assistant","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,$encoded"}}]}}]}"""
+                    }
                     "status-test" in requests.last().body -> when (requests.size) {
                         1, 4 -> 502 to """{"error":{"message":"回复过大"}}"""
                         2 -> 200 to """{"error":{"code":502,"message":"Relay error synthetic-key"}}"""

@@ -30,6 +30,82 @@ import org.junit.Test
 class ResponseApiStreamDecoderTest {
     private val api = ResponseAPI(OkHttpClient())
 
+    private val reasoningItem = """{"type":"reasoning","id":"rs","encrypted_content":"opaque",
+        "summary":[{"type":"summary_text","text":"summary"}],
+        "content":[{"type":"reasoning_text","text":"raw"}]}"""
+    private val messageItem = """{"type":"message","id":"msg","content":[{"type":"output_text","text":"answer"}]}"""
+
+    private fun streamParts(vararg events: String): List<UIMessagePart> {
+        val decoder = ResponseApiStreamDecoder()
+        val handler = StreamChunkHandler(Model(modelId = "test-model"))
+        val chunks = events.flatMap { decoder.decode(json.parseToJsonElement(it).jsonObject) } + decoder.onClosed()
+        assertEquals(1, chunks.count { it is StreamChunk.Finish })
+        return chunks.fold(listOf(UIMessage.user("hello"))) { messages, chunk ->
+            handler.handle(messages, chunk)
+        }.last().parts
+    }
+
+    @Test
+    fun `done text and part events without deltas recover each channel once`() {
+        val parts = streamParts(
+            """{"type":"response.reasoning_text.done","item_id":"rs","text":"raw"}""",
+            """{"type":"response.reasoning_summary_text.done","item_id":"rs","text":"first"}""",
+            """{"type":"response.reasoning_summary_part.done","item_id":"rs","part":{"type":"summary_text","text":"first"}}""",
+            """{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":1,"part":{"type":"summary_text","text":"second"}}""",
+            """{"type":"response.output_text.done","item_id":"msg","text":"answer"}""",
+            """{"type":"response.content_part.done","item_id":"msg","part":{"type":"output_text","text":"answer"}}""",
+            """{"type":"response.content_part.done","item_id":"msg","content_index":1,"part":{"type":"output_text","text":"!"}}""",
+        )
+        val reasoning = parts.filterIsInstance<UIMessagePart.Reasoning>()
+        assertEquals(listOf("raw", "first", "second"), reasoning.map { it.reasoning })
+        assertTrue(reasoning.all { it.metadataAs<OpenAIReasoningMetadata>()?.reasoningId == "rs" })
+        assertEquals(listOf("answer", "!"), parts.filterIsInstance<UIMessagePart.Text>().map { it.text })
+    }
+
+    @Test
+    fun `item snapshots recover text and terminal snapshots never duplicate it`() {
+        val parts = streamParts(
+            """{"type":"response.output_item.done","item":$reasoningItem}""",
+            """{"type":"response.output_item.done","item":$messageItem}""",
+            """{"type":"response.completed","response":{"output":[$reasoningItem,$messageItem]}}""",
+        )
+        assertEquals(3, parts.size)
+        val reasoning = parts.filterIsInstance<UIMessagePart.Reasoning>()
+        assertEquals("summary", reasoning.single { it.reasoningType == ReasoningType.SUMMARY_TEXT }.reasoning)
+        assertEquals("raw", reasoning.single { it.reasoningType == ReasoningType.REASONING_TEXT }.reasoning)
+        assertTrue(reasoning.all { it.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent == "opaque" })
+        assertEquals("answer", (parts.last() as UIMessagePart.Text).text)
+    }
+
+    @Test
+    fun `incomplete terminal output fills missing suffixes and retains earlier encryption`() {
+        val parts = streamParts(
+            """{"type":"response.output_item.added","item":{"type":"reasoning","id":"rs","encrypted_content":"opaque"}}""",
+            """{"type":"response.reasoning_text.delta","item_id":"rs","delta":"ra"}""",
+            """{"type":"response.output_text.delta","item_id":"msg","delta":"ans"}""",
+            """{"type":"response.incomplete","response":{"output":[
+                {"type":"reasoning","id":"rs","summary":null,"content":[{"type":"reasoning_text","text":"raw"}]},
+                $messageItem]}}""",
+        )
+        assertEquals(2, parts.size)
+        val reasoning = parts.first() as UIMessagePart.Reasoning
+        assertEquals("raw", reasoning.reasoning)
+        assertEquals("opaque", reasoning.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent)
+        assertEquals("answer", (parts.last() as UIMessagePart.Text).text)
+    }
+
+    @Test
+    fun `non streaming nullable arrays and text do not erase adjacent parts or print null`() {
+        val result = api.parseResponseOutput(json.parseToJsonElement("""{"output":[
+            {"type":"reasoning","id":"rs","summary":null,"content":[{"type":"reasoning_text","text":"raw"}]},
+            {"type":"reasoning","id":"rs2","summary":[{"type":"summary_text","text":"summary"}],"content":null},
+            {"type":"message","content":null},
+            {"type":"message","content":[{"type":"output_text","text":null}]},$messageItem]}""").jsonObject)
+        val parts = result.message.parts
+        assertEquals(listOf("raw", "summary"), parts.filterIsInstance<UIMessagePart.Reasoning>().map { it.reasoning })
+        assertEquals("answer", parts.filterIsInstance<UIMessagePart.Text>().single().text)
+    }
+
     @Test
     fun `incomplete response should preserve terminal metadata and usage`() {
         val decoder = ResponseApiStreamDecoder()

@@ -48,6 +48,7 @@ data class MediaGenerationCapabilities(
     val framesExcludeReferences: Boolean = false,
     /** 只用公共字段时提示词是否必填。 */
     val requiresPrompt: Boolean = false,
+    val openAiImageOptions: Boolean = false,
     /** 素材必须是公网地址；为 false 时图片输入可以直接传本地文件路径。 */
     val requiresRemoteInputs: Boolean = false,
 )
@@ -91,6 +92,7 @@ private val REFERENCE_ONLY = setOf(ImageRole.REFERENCE)
 private val ALL_IMAGE_ROLES = ImageRole.entries.toSet()
 
 private val OPENAI_IMAGE = MediaGenerationCapabilities(
+    openAiImageOptions = true,
     parameters = setOf(MediaGenerationParameter.COUNT, MediaGenerationParameter.RESOLUTION),
     imageRoles = REFERENCE_ONLY,
     requiresPrompt = true,

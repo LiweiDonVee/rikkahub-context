@@ -1,0 +1,5 @@
+<resources>
+    <string name="chat_media_picker">图像/视频</string>
+    <string name="chat_media_back">切回聊天</string>
+    <string name="chat_media_upload">发送时会将素材上传至已配置的 S3 存储，并把临时公网链接提供给模型。</string>
+</resources>

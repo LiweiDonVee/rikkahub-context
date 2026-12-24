@@ -60,6 +60,7 @@ import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.providerFailure
 import me.rerere.common.http.await
+import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.sse.newEventSource
@@ -237,8 +238,10 @@ class ResponseAPI(
             }
 
             // system instructions
-            val systemPrompt = messages.takeUnless { params.orderedSystemMessages }
-                ?.firstOrNull { it.role == MessageRole.SYSTEM }
+            // Only a lone leading instruction can move to the top-level field without changing order.
+            val ordered = params.orderedSystemMessages ||
+                messages.asSequence().drop(1).any { it.role == MessageRole.SYSTEM }
+            val systemPrompt = messages.firstOrNull()?.takeIf { !ordered && it.role == MessageRole.SYSTEM }
                 ?.parts?.filterIsInstance<UIMessagePart.Text>()?.joinToString("\n") { it.text }
             val systemRole = capabilities.systemMessageRole
             if (systemPrompt != null && systemRole == null) put("instructions", systemPrompt)
@@ -251,7 +254,7 @@ class ResponseAPI(
                         put("content", systemPrompt)
                     })
                 }
-                val orderedSystemRole = if (params.orderedSystemMessages) systemRole ?: "system" else null
+                val orderedSystemRole = if (ordered) systemRole ?: "system" else null
                 buildMessages(messages, orderedSystemRole).forEach { add(it) }
             }
 
@@ -590,11 +593,13 @@ class ResponseAPI(
                         encryptedContent = output["encrypted_content"]?.jsonPrimitive?.contentOrNull,
                     ).toMetadata()
                     val reasoningPartStart = parts.size
-                    output["summary"]?.jsonArray.orEmpty().map { it.jsonObject }.forEach { part ->
+                    output["summary"]?.jsonArrayOrNull.orEmpty().mapNotNull {
+                        it.jsonObjectOrNull
+                    }.forEach summary@{ part ->
                         val partType = part["type"]?.jsonPrimitive?.content ?: error("part type not found")
                         when (partType) {
                             "summary_text" -> {
-                                val text = part["text"]?.jsonPrimitive?.content ?: error("text not found")
+                                val text = part["text"]?.jsonPrimitive?.contentOrNull ?: return@summary
                                 parts.add(
                                     UIMessagePart.Reasoning(
                                         reasoning = text,
@@ -607,11 +612,13 @@ class ResponseAPI(
                             }
                         }
                     }
-                    output["content"]?.jsonArray.orEmpty().map { it.jsonObject }.forEach { part ->
+                    output["content"]?.jsonArrayOrNull.orEmpty().mapNotNull {
+                        it.jsonObjectOrNull
+                    }.forEach content@{ part ->
                         if (part["type"]?.jsonPrimitive?.contentOrNull == "reasoning_text") {
                             parts.add(
                                 UIMessagePart.Reasoning(
-                                    reasoning = part["text"]?.jsonPrimitive?.content ?: error("text not found"),
+                                    reasoning = part["text"]?.jsonPrimitive?.contentOrNull ?: return@content,
                                     createdAt = Clock.System.now(),
                                     finishedAt = Clock.System.now(),
                                     metadata = reasoningMetadata,
@@ -659,12 +666,12 @@ class ResponseAPI(
                 }
 
                 "message" -> {
-                    val content = output["content"]?.jsonArray ?: error("content not found")
-                    content.map { it.jsonObject }.forEach { part ->
+                    val content = output["content"]?.jsonArrayOrNull.orEmpty()
+                    content.mapNotNull { it.jsonObjectOrNull }.forEach message@{ part ->
                         val partType = part["type"]?.jsonPrimitive?.content ?: error("part type not found")
                         when (partType) {
                             "output_text" -> {
-                                val text = part["text"]?.jsonPrimitive?.content ?: error("text not found")
+                                val text = part["text"]?.jsonPrimitive?.contentOrNull ?: return@message
                                 parts.add(
                                     UIMessagePart.Text(
                                         text = text
@@ -719,7 +726,7 @@ internal fun JsonObject.functionCallOutputText(): String = when (val output = ge
     else -> output.toString()
 }
 
-internal fun isOpenAIServerToolCall(type: String): Boolean =
+fun isOpenAIServerToolCall(type: String): Boolean =
     type.endsWith("_call") && type !in setOf(
         "function_call",
         "custom_tool_call",
@@ -729,7 +736,7 @@ internal fun isOpenAIServerToolCall(type: String): Boolean =
         "image_generation_call",
     )
 
-internal fun JsonObject.toOpenAIServerTool(): UIMessagePart.ServerTool {
+fun JsonObject.toOpenAIServerTool(): UIMessagePart.ServerTool {
     val type = get("type")?.jsonPrimitive?.contentOrNull ?: "server_tool_call"
     val protocolFields = setOf("type", "id", "status", "result", "output")
     val input = get("action") ?: JsonObject(filterKeys { it !in protocolFields })

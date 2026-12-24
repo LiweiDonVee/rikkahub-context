@@ -70,11 +70,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.Code
 import me.rerere.hugeicons.stroke.File02
+import me.rerere.hugeicons.stroke.FolderOpen
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
@@ -88,7 +89,9 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.mediaModelCatalog
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ConversationTree
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
@@ -327,19 +330,45 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val contextService: me.rerere.rikkahub.service.ChatService = koinInject()
     val contextConversation by rememberUpdatedState(conversation)
-    var insertingContext by remember { mutableStateOf(false) }
-    if (insertingContext) me.rerere.rikkahub.ui.components.context.ContextInsertionSheet(conversation, onDismiss = { insertingContext = false }, onInserted = { nodes ->
+    var insertingContext by remember(conversation.id) { mutableStateOf(false) }
+    var requestView by remember(conversation.id) {
+        mutableStateOf<me.rerere.rikkahub.ui.components.context.RequestDraft?>(null)
+    }
+    var rawInput by remember(conversation.id) { mutableStateOf<String?>(null) }
+    fun inserted(nodes: List<Uuid>) {
         insertingContext = false
+        rawInput = null
         scope.launch {
             val index = snapshotFlow { contextConversation.messageNodes.indexOfFirst { it.id == nodes.firstOrNull() } }.first { it >= 0 }
             chatListState.animateScrollToItem(index)
         }
-    })
+    }
+    if (insertingContext) me.rerere.rikkahub.ui.components.context.ContextInsertionSheet(
+        conversation, onDismiss = { insertingContext = false }, onInserted = ::inserted,
+    )
+    requestView?.let { draft ->
+        me.rerere.rikkahub.ui.components.context.DraftRequestSheet(draft, onDismiss = { requestView = null }) { body ->
+            requestView = null
+            rawInput = body
+        }
+    }
+    rawInput?.let { body ->
+        me.rerere.rikkahub.ui.components.context.RawContextInsertion(
+            conversation, me.rerere.rikkahub.data.model.ContextInsertionPosition.End, body,
+            onDismiss = { rawInput = null }, onInserted = ::inserted,
+        )
+    }
     var editingContextMessage by remember { mutableStateOf<UIMessage?>(null) }
     editingContextMessage?.let { original ->
         me.rerere.rikkahub.ui.components.context.MessagePartsEditor(
             message = original,
             onDismiss = { editingContextMessage = null },
+            enabledSkills = setting.getAssistantOf(conversation).enabledSkills,
+            toolHistory = conversation.currentMessages,
+            requestDraft = { edited ->
+                val history = conversation.currentMessages.map { if (it.id == original.id) edited else it }
+                me.rerere.rikkahub.ui.components.context.RequestDraft(setting, conversation, listOf(edited), history)
+            },
             loadTools = { contextService.authorizedContextTools(conversation.id) },
             onSave = { edited, indices -> contextService.saveContextMessage(conversation.id, original.id, edited.parts, indices, original) },
         )
@@ -452,8 +481,6 @@ private fun ChatPageContent(
         setting = setting,
         onAttachmentAdded = { showFilesSheet = false },
     )
-    val allowAudioVideoAttachments =
-        currentChatModel?.findProvider(setting.providers) is ProviderSetting.Google
 
     val completionProviders = remember(assistant.workspaceId, conversation.workspaceCwd, workspaceRepository) {
         assistant.workspaceId?.let { workspaceId ->
@@ -509,6 +536,18 @@ private fun ChatPageContent(
                         navigateToChatPage(navController)
                     },
                     onInsertContext = { insertingContext = true },
+                    onImportRequest = { rawInput = "" },
+                    onInspectRequest = {
+                        scope.launch {
+                            try {
+                                requestView = vm.composerRequest()
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                toaster.show("无法预览输入内容，请检查当前草稿。", type = ToastType.Error)
+                            }
+                        }
+                    },
                     onShowOverview = {
                         selectionState.selecting = false
                         previewMode = true
@@ -541,9 +580,14 @@ private fun ChatPageContent(
                         onDismiss = { showBackgroundTasks = false },
                     )
                 }
+                val mediaModelId = vm.mediaModelId.collectAsStateWithLifecycle().value
                 ChatInput(
-                    onPreviewClick = {
-                        if (currentChatModel != null) scope.launch {
+                    mediaControls = {
+                        ChatMediaControls(vm, setting, mediaModelId, inputState.messageContent.isNotEmpty())
+                    },
+                    onReturnToChat = if (mediaModelId != null) ({ vm.setMediaModel(null) }) else null,
+                    onPreviewClick = if (mediaModelId != null) null else ({
+                        if (currentChatModel != null && vm.mediaModelId.value == null) scope.launch {
                             try {
                                 contextPreview = vm.saveMessageForPreview(inputState.getContents())
                                 inputState.clearInput()
@@ -552,7 +596,7 @@ private fun ChatPageContent(
                                 toaster.show(e.message ?: "无法构建预览", type = ToastType.Error)
                             }
                         }
-                    },
+                    }),
                     onStartVoiceMode = onStartVoiceMode,
                     voiceState = voiceState,
                     onStopVoiceMode = vm.voiceSession::stop,
@@ -574,16 +618,22 @@ private fun ChatPageContent(
                         vm.stopGeneration()
                     },
                     onSendClick = {
-                        if (currentChatModel == null) {
-                            toaster.show("请先选择模型", type = ToastType.Error)
-                            return@ChatInput
-                        }
                         if (inputState.isEditing()) {
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
                                 messageId = inputState.editingMessage!!,
                             )
+                        } else if (mediaModelId != null || vm.mediaModelId.value != null) {
+                            // A disappearing provider or a pending mode change must never route a draft to chat.
+                            if (mediaModelId != vm.mediaModelId.value || !vm.sendMedia(inputState.getContents())) {
+                                return@ChatInput
+                            }
+                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                         } else {
+                            if (currentChatModel == null) {
+                                toaster.show("请先选择模型", type = ToastType.Error)
+                                return@ChatInput
+                            }
                             chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                             vm.handleMessageSend(inputState.getContents())
                         }
@@ -624,13 +674,17 @@ private fun ChatPageContent(
                 onPreviewModeChange = { previewMode = it },
                 settings = setting,
                 hazeState = hazeState,
-                errors = errors,
+                errors = errors.filter { error ->
+                    error.imageRetry == null || (error.conversationId == conversation.id && error.imageRetry.matches(conversation))
+                },
+                onRetryImageRoute = vm::retryImageRoute,
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = {
                     chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
                     vm.regenerateAtMessage(it)
                 },
+                onUseMedia = { vm.useMediaAsReference(it) },
                 onEdit = {
                     editingContextMessage = it
                 },
@@ -748,6 +802,10 @@ private fun ChatFilesPickerSheet(
         onDismiss()
     }
 
+    val mediaId by vm.mediaModelId.collectAsStateWithLifecycle()
+    val mediaVideoInput = remember(mediaId, setting.providers, setting.mediaGenerationProviders) {
+        mediaId?.let { setting.mediaModelCatalog().find(it)?.capabilities?.videoInput == true }
+    }
     val filesSheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
@@ -778,8 +836,9 @@ private fun ChatFilesPickerSheet(
             onShowCompressDialogChange = { showCompressDialog = it },
             onDismiss = { dismissAll() },
             onTakePic = attachmentPickerActions.onTakePicture,
-            onPickImage = attachmentPickerActions.onPickImage,
-            onPickVideo = attachmentPickerActions.onPickVideo,
+            mediaVideoInput = mediaVideoInput,
+            onPickImage = { dismissAll(); attachmentPickerActions.onPickImage() },
+            onPickVideo = { dismissAll(); attachmentPickerActions.onPickVideo() },
             onPickAudio = attachmentPickerActions.onPickAudio,
             onPickFile = attachmentPickerActions.onPickFile,
             onSketch = attachmentPickerActions.onSketch,
@@ -811,6 +870,8 @@ private fun TopBar(
     showCapsuleBackground: Boolean,
     onNewChat: () -> Unit,
     onInsertContext: () -> Unit,
+    onImportRequest: () -> Unit,
+    onInspectRequest: () -> Unit,
     onShowOverview: () -> Unit,
     onShowBranchTree: () -> Unit,
     onShowQuestions: () -> Unit,
@@ -907,6 +968,8 @@ private fun TopBar(
                 ChatPageMenu(
                     enabled = conversation.messageNodes.isNotEmpty(),
                     onInsertContext = onInsertContext,
+                    onImportRequest = onImportRequest,
+                    onInspectRequest = onInspectRequest,
                     onShowOverview = onShowOverview,
                     onShowBranchTree = onShowBranchTree,
                     onShowQuestions = onShowQuestions,
@@ -960,6 +1023,8 @@ private fun TopBar(
 private fun ChatPageMenu(
     enabled: Boolean,
     onInsertContext: () -> Unit,
+    onImportRequest: () -> Unit,
+    onInspectRequest: () -> Unit,
     onShowOverview: () -> Unit,
     onShowBranchTree: () -> Unit,
     onShowQuestions: () -> Unit,
@@ -1006,41 +1071,43 @@ private fun ChatPageMenu(
             onDismissRequest = { expanded = false },
         ) {
             DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 2)) {
-                MenuItem(text = "插入上下文", icon = HugeIcons.MessageAdd01, index = 0, count = 6, itemEnabled = true, onClick = onInsertContext)
+                MenuItem(text = "插入上下文", icon = HugeIcons.MessageAdd01, index = 0, count = 8, itemEnabled = true, onClick = onInsertContext)
+                MenuItem(text = "导入原始请求", icon = HugeIcons.FolderOpen, index = 1, count = 8, itemEnabled = true, onClick = onImportRequest)
+                MenuItem(text = "查看对话请求", icon = HugeIcons.Code, index = 2, count = 8, itemEnabled = true, onClick = onInspectRequest)
                 MenuItem(
                     text = stringResource(R.string.chat_page_conversation_map),
                     icon = HugeIcons.LeftToRightListBullet,
-                    index = 1,
-                    count = 6,
+                    index = 3,
+                    count = 8,
                     onClick = onShowOverview,
                 )
                 MenuItem(
                     text = stringResource(R.string.chat_branch_tree_title),
                     icon = HugeIcons.GitFork,
-                    index = 2,
-                    count = 6,
+                    index = 4,
+                    count = 8,
                     itemEnabled = true,
                     onClick = onShowBranchTree,
                 )
                 MenuItem(
                     text = stringResource(R.string.chat_questions_title),
                     icon = HugeIcons.BubbleChatQuestion,
-                    index = 3,
-                    count = 6,
+                    index = 5,
+                    count = 8,
                     onClick = onShowQuestions,
                 )
                 MenuItem(
                     text = stringResource(R.string.export_title),
                     icon = HugeIcons.Share04,
-                    index = 4,
-                    count = 6,
+                    index = 6,
+                    count = 8,
                     onClick = onExport,
                 )
                 MenuItem(
                     text = stringResource(R.string.chat_tavern_transfer_title),
                     icon = HugeIcons.File02,
-                    index = 5,
-                    count = 6,
+                    index = 7,
+                    count = 8,
                     itemEnabled = true,
                     onClick = onTavernTransfer,
                 )
